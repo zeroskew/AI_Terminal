@@ -119,7 +119,7 @@ impl App {
                 ui.label(RichText::new("Only the name in AI Terminal; the folder is not renamed.").size(11.5).color(TEXT_FAINT));
             });
             ui.add_space(4.0);
-            Self::settings_row(ui, "Image", |ui| {
+            Self::settings_row(ui, "Project Icon", |ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
                 ui.painter().rect_filled(r, 8.0, CARD);
                 let drawn = match d.image.clone() {
@@ -134,7 +134,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        if ui.button("Choose image…").clicked() {
+                        if ui.button("Choose icon…").clicked() {
                             pick_image = true;
                         }
                         if d.image.is_some() && ui.button("Remove").clicked() {
