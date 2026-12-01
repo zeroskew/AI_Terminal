@@ -233,6 +233,9 @@ pub struct Session {
     /// `screen_hash` when the session was last on screen, so repaints that leave the text as it
     /// was (title spinners, cursor changes, full redraws) don't count as new output.
     pub seen_hash: u64,
+    /// Nothing has happened in it yet (no input, no turn, never on screen): whatever it prints
+    /// now (a resumed conversation redrawn after a restart, the startup banner) isn't new output.
+    pub fresh: bool,
     /// The Claude / Codex conversation this session runs (for resume), once known.
     pub agent_id: Option<String>,
     /// Launch settings (unrestricted, model, effort, CLI parameters), reused on restart.
@@ -328,6 +331,7 @@ impl Session {
             done: false,
             dirty,
             seen_hash: 0,
+            fresh: true,
             agent_id: resume,
             opts,
             transcript_title: None,
@@ -424,6 +428,7 @@ impl Session {
         }
         let bytes = bytes.into();
         self.last_input = std::time::Instant::now();
+        self.fresh = false;
         self.track_line(&bytes);
         let _ = self.sender.send(Msg::Input(bytes));
     }

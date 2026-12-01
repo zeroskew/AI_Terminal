@@ -1491,6 +1491,7 @@ impl App {
                 "start" => t.sess.set_conversation(ev.message.trim()),
                 "active" => {
                     t.sess.busy = true;
+                    t.sess.fresh = false;
                     t.sess.attention = None;
                     t.sess.done = false;
                 }
@@ -1704,6 +1705,10 @@ impl eframe::App for App {
                     t.sess.seen_hash = t.sess.screen_hash();
                 }
                 t.sess.unseen = false;
+                t.sess.fresh = false;
+            } else if changed && t.sess.fresh {
+                // Started (or resumed after a restart) in the background: its first screens aren't news.
+                t.sess.seen_hash = t.sess.screen_hash();
             } else if changed && t.sess.screen_hash() != t.sess.seen_hash {
                 t.sess.unseen = true;
                 t.sess.unseen_acked = false;
