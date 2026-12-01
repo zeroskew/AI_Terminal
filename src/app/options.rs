@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// Parses the text typed into a percent slider ("10" or "10%") into its 0..1 value.
+pub(super) fn parse_percent(s: &str) -> Option<f64> {
+    s.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)
+}
+
+/// Parses the text typed into a blur slider ("5", "5 px" or "Off") into its pixel value.
+pub(super) fn parse_blur(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("off") {
+        return Some(0.0);
+    }
+    s.trim_end_matches("px").trim().parse::<f64>().ok()
+}
+
 impl App {
     pub(super) fn options_shortcuts(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Shortcuts").family(bold()).size(18.0).color(TEXT));
@@ -436,12 +450,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 Self::opt_label(ui, "Opacity");
-                ui.add_enabled(has, egui::Slider::new(&mut theme.bg_opacity, 0.01..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                ui.add_enabled(has, egui::Slider::new(&mut theme.bg_opacity, 0.01..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(parse_percent));
             });
             ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 Self::opt_label(ui, "Blur");
-                ui.add_enabled(has, egui::Slider::new(&mut theme.bg_blur, 0.0..=40.0).step_by(0.5).custom_formatter(|v, _| if v == 0.0 { "Off".into() } else { format!("{v:.1} px") }))
+                ui.add_enabled(has, egui::Slider::new(&mut theme.bg_blur, 0.0..=40.0).step_by(0.5).custom_formatter(|v, _| if v == 0.0 { "Off".into() } else { format!("{v:.1} px") }).custom_parser(parse_blur))
                     .on_hover_text("Gaussian blur radius (sigma) in pixels; 0 = sharp");
             });
             ui.horizontal(|ui| {
