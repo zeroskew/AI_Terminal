@@ -1523,6 +1523,7 @@ impl App {
             let active = self.active;
             let Some(t) = self.tabs.iter_mut().find(|t| t.sess.hook_key == ev.key) else { continue };
             crate::dlog!("hook {} for #{} {}", ev.event, t.sess.id, ev.message);
+            t.sess.hooked = true;
             match ev.event.as_str() {
                 "start" => t.sess.set_conversation(ev.message.trim()),
                 "active" => {
@@ -1759,7 +1760,11 @@ impl eframe::App for App {
             } else if changed && t.sess.fresh {
                 // Started (or resumed after a restart) in the background: its first screens aren't news.
                 t.sess.seen_hash = t.sess.screen_hash();
-            } else if changed && t.sess.screen_hash() != t.sess.seen_hash {
+            } else if changed && !t.sess.hooked && t.sess.screen_hash() != t.sess.seen_hash {
+                // Hooked Claude sessions get theirs from the Stop hook instead (see `hooked`).
+                if !t.sess.unseen {
+                    crate::dlog!("unseen #{}: screen changed in the background", t.sess.id);
+                }
                 t.sess.unseen = true;
                 t.sess.unseen_acked = false;
             }

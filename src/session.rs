@@ -236,6 +236,9 @@ pub struct Session {
     /// Nothing has happened in it yet (no input, no turn, never on screen): whatever it prints
     /// now (a resumed conversation redrawn after a restart, the startup banner) isn't new output.
     pub fresh: bool,
+    /// Its Claude hooks have reported in: finished turns arrive as Stop events (`done`), so
+    /// screen changes don't count as new output (Claude repaints its idle footer on its own).
+    pub hooked: bool,
     /// The Claude / Codex conversation this session runs (for resume), once known.
     pub agent_id: Option<String>,
     /// Launch settings (unrestricted, model, effort, CLI parameters), reused on restart.
@@ -335,6 +338,7 @@ impl Session {
             dirty,
             seen_hash: 0,
             fresh: true,
+            hooked: false,
             agent_id: resume,
             opts,
             transcript_title: None,
