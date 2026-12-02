@@ -639,25 +639,20 @@ impl App {
                 if !self.s.show_image_strip || list.is_empty() {
                     return;
                 }
-                // Newest first, at most 12.
+                // Newest first, as many as fit in the space left (never over the name on the
+                // left), then a chip with the count that opens a gallery of all of them.
                 let n = list.len();
-                for (i, path) in list.iter().enumerate().rev().take(12) {
-                    let h = 30.0;
-                    let w = match self.cache.get(&ctx, path) {
-                        Slot::Ready { size, .. } => (h * size[0] as f32 / size[1].max(1) as f32).clamp(h * 0.6, h * 2.2),
-                        _ => h,
-                    };
-                    let tex = self.cache.texture_for(&ctx, path, Vec2::new(w - 2.0, h - 2.0) * ctx.pixels_per_point());
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-                    let p = ui.painter();
-                    p.rect_filled(rect, 4.0, CARD);
-                    match tex {
-                        Some(t) => {
-                            p.image(t, rect.shrink(1.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                        }
-                        None => widgets::paint_icon(p, Icon::Image, rect.center(), 14.0, TEXT_FAINT),
+                let gap = ui.spacing().item_spacing.x;
+                let chip_text = format!("{n}");
+                let chip_w = ui.painter().layout_no_wrap(chip_text.clone(), egui::FontId::proportional(12.0), TEXT_DIM).size().x + 34.0;
+                let mut room = ui.available_width() - chip_w - gap - 12.0;
+                for (i, path) in list.iter().enumerate().rev().take(STRIP_MAX) {
+                    let w = thumb_width(&mut self.cache, &ctx, path, STRIP_H);
+                    if w > room {
+                        break;
                     }
-                    p.rect_stroke(rect, 4.0, Stroke::new(1.0, if resp.hovered() { ACCENT_HI } else { BORDER }), egui::StrokeKind::Inside);
+                    room -= w + gap;
+                    let resp = thumb(ui, &mut self.cache, &ctx, path, Vec2::new(w, STRIP_H));
                     if resp.hovered() {
                         view::hover_preview(ui, &mut self.cache, path, &format!("Pasted image {} of {n}", i + 1), "Click to open");
                     }
@@ -665,7 +660,38 @@ impl App {
                         open = Some(path.clone());
                     }
                 }
-                ui.label(RichText::new("Pasted").size(11.5).color(TEXT_FAINT));
+                let (cr, chip) = ui.allocate_exact_size(Vec2::new(chip_w, 24.0), Sense::click());
+                let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let gallery_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&chip));
+                let p = ui.painter();
+                p.rect_filled(cr, 12.0, if chip.hovered() || gallery_open { CARD_HI } else { CARD });
+                p.rect_stroke(cr, 12.0, Stroke::new(1.0, if chip.hovered() || gallery_open { ACCENT_HI } else { BORDER }), egui::StrokeKind::Inside);
+                widgets::paint_icon(p, Icon::Image, egui::pos2(cr.left() + 13.0, cr.center().y), 13.0, TEXT_DIM);
+                p.text(egui::pos2(cr.left() + 24.0, cr.center().y), egui::Align2::LEFT_CENTER, chip_text, egui::FontId::proportional(12.0), TEXT_DIM);
+                let chip = chip.on_hover_text(if n == 1 { "1 pasted image. Click to see it".to_string() } else { format!("{n} pasted images. Click to see them all") });
+                egui::Popup::menu(&chip).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    ui.label(RichText::new(format!("Pasted images ({n})")).family(bold()).size(13.0).color(TEXT));
+                    ui.add_space(4.0);
+                    let cols = n.clamp(1, GALLERY_COLS);
+                    let gap = 6.0;
+                    ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                    ui.set_width(cols as f32 * GALLERY_CELL.x + (cols - 1) as f32 * gap);
+                    egui::ScrollArea::vertical().max_height(GALLERY_MAX_H).show(ui, |ui| {
+                        let newest_first: Vec<(usize, &PathBuf)> = list.iter().enumerate().rev().collect();
+                        for row in newest_first.chunks(cols) {
+                            ui.horizontal(|ui| {
+                                for (i, path) in row {
+                                    let resp = thumb(ui, &mut self.cache, &ctx, path, GALLERY_CELL).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                                    if resp.on_hover_text(format!("Pasted image {} of {n}\n{name}\nClick to open", i + 1)).clicked() {
+                                        open = Some((*path).clone());
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
             });
         });
         if let Some(p) = open {
@@ -686,6 +712,49 @@ impl App {
             }
         }
     }
+}
+
+/// Height of a thumbnail in the header's pasted images strip.
+const STRIP_H: f32 = 30.0;
+/// The most thumbnails the header strip shows (fewer when space is short).
+const STRIP_MAX: usize = 8;
+/// Size of a cell in the pasted images gallery.
+const GALLERY_CELL: Vec2 = Vec2::new(128.0, 84.0);
+/// Columns in the pasted images gallery.
+const GALLERY_COLS: usize = 4;
+/// The gallery scrolls past this height.
+const GALLERY_MAX_H: f32 = 440.0;
+
+/// Width of a strip thumbnail `h` high: the image's aspect, kept between narrow and wide limits.
+fn thumb_width(cache: &mut crate::images::ImageCache, ctx: &egui::Context, path: &Path, h: f32) -> f32 {
+    match cache.get(ctx, path) {
+        Slot::Ready { size, .. } => (h * size[0] as f32 / size[1].max(1) as f32).clamp(h * 0.6, h * 2.2),
+        _ => h,
+    }
+}
+
+/// A clickable image thumbnail of `size`, the image fitted inside it (an icon while it loads).
+fn thumb(ui: &mut Ui, cache: &mut crate::images::ImageCache, ctx: &egui::Context, path: &Path, size: Vec2) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let inner = rect.shrink(1.0);
+    let fit = match cache.get(ctx, path) {
+        &Slot::Ready { size: [w, h], .. } => {
+            let s = (inner.width() / w.max(1) as f32).min(inner.height() / h.max(1) as f32);
+            egui::Rect::from_center_size(inner.center(), Vec2::new(w as f32 * s, h as f32 * s))
+        }
+        _ => inner,
+    };
+    let tex = cache.texture_for(ctx, path, fit.size() * ctx.pixels_per_point());
+    let p = ui.painter();
+    p.rect_filled(rect, 4.0, CARD);
+    match tex {
+        Some(t) => {
+            p.image(t, fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => widgets::paint_icon(p, Icon::Image, rect.center(), 14.0, TEXT_FAINT),
+    }
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0, if resp.hovered() { ACCENT_HI } else { BORDER }), egui::StrokeKind::Inside);
+    resp
 }
 
 /// Searches kept in the header search box's history.
