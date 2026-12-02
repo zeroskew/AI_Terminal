@@ -1570,6 +1570,16 @@ impl App {
             if t.sess.busy && t.sess.idle_for() > Duration::from_secs(20) {
                 t.sess.busy = false;
             }
+            // Esc / Ctrl+C while working: done as soon as a new "Interrupted" line shows up.
+            if let Some((at, before)) = t.sess.interrupt_check {
+                if !t.sess.busy || at.elapsed() > Duration::from_secs(10) {
+                    t.sess.interrupt_check = None;
+                } else if t.sess.interrupted_lines() > before {
+                    crate::dlog!("interrupt seen for #{}", t.sess.id);
+                    t.sess.busy = false;
+                    t.sess.interrupt_check = None;
+                }
+            }
             if t.bell {
                 t.bell = false;
                 if t.sess.attention.is_none() && !(focused && active == Some(t.sess.id)) {
@@ -1627,7 +1637,9 @@ impl App {
             self.last_progress = Some(working);
         }
         // Come back to notice a turn that ended without a Stop (20 s of silence, above).
-        if self.tabs.iter().any(|t| t.sess.busy && t.sess.exited.is_none()) {
+        if self.tabs.iter().any(|t| t.sess.interrupt_check.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        } else if self.tabs.iter().any(|t| t.sess.busy && t.sess.exited.is_none()) {
             ctx.request_repaint_after(Duration::from_secs(5));
         }
 

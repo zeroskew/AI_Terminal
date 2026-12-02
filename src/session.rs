@@ -260,6 +260,9 @@ pub struct Session {
     pub attention: Option<String>,
     /// Claude is working (between UserPromptSubmit / PreToolUse and Stop).
     pub busy: bool,
+    /// Esc / Ctrl+C was sent while busy: when, and how many "Interrupted" lines the screen
+    /// showed then. An interrupt sends no Stop hook, so the screen is watched for a new one.
+    pub interrupt_check: Option<(std::time::Instant, usize)>,
     started: std::time::Instant,
     last_output: Arc<std::sync::atomic::AtomicU64>,
     last_input: std::time::Instant,
@@ -346,6 +349,7 @@ impl Session {
             cost_tracker: Default::default(),
             attention: None,
             busy: false,
+            interrupt_check: None,
             started,
             last_output,
             last_input: std::time::Instant::now(),
@@ -430,6 +434,9 @@ impl Session {
         self.last_input = std::time::Instant::now();
         self.fresh = false;
         self.track_line(&bytes);
+        if self.busy && matches!(&bytes[..], b"\x1b" | b"\x03") {
+            self.interrupt_check = Some((std::time::Instant::now(), self.interrupted_lines()));
+        }
         let _ = self.sender.send(Msg::Input(bytes));
     }
 
@@ -493,6 +500,25 @@ impl Session {
                 _ => {}
             }
         }
+    }
+
+    /// Lines on the live screen saying a turn was interrupted (Claude: "Interrupted · What
+    /// should Claude do instead?", Codex: "Conversation interrupted").
+    pub fn interrupted_lines(&self) -> usize {
+        use alacritty_terminal::index::{Column, Line};
+        let t = self.term.lock();
+        let g = t.grid();
+        let mut n = 0;
+        let mut text = String::new();
+        for line in 0..g.screen_lines() {
+            let row = &g[Line(line as i32)];
+            text.clear();
+            text.extend((0..g.columns()).map(|c| row[Column(c)].c));
+            if text.contains("Interrupted") || text.contains("Conversation interrupted") {
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Hash of the text on the live screen (ignoring scrollback position, colors and cursor).

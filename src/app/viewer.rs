@@ -76,6 +76,9 @@ impl App {
             .collapsible(false)
             .fade_in(false)
             .show(ctx, |ui| {
+                // The window's inner rect: everything below is placed inside it, never past it
+                // (content bigger than the window would make egui grow the window to fit).
+                let full = ui.max_rect();
                 let slot_info = match self.cache.get(ctx, &path) {
                     Slot::Ready { size, bytes, .. } => Some((*size, *bytes)),
                     _ => None,
@@ -103,11 +106,12 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(6.0);
-                // The image area takes all the room the window has, less the footer.
+                // The image area takes all the room between the header and the footer.
                 const FOOTER_H: f32 = 30.0;
-                let area = Vec2::new(ui.available_width(), (ui.available_height() - FOOTER_H - 6.0).max(60.0));
-                let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                let top = ui.min_rect().bottom() + 6.0;
+                let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - FOOTER_H), full.right_bottom());
+                let rect = egui::Rect::from_min_max(egui::pos2(full.left(), top), egui::pos2(full.right(), (footer.top() - 6.0).max(top + 60.0)));
+                let area = rect.size();
                 new_region = Some(area);
                 ui.painter().rect_filled(rect, 6.0, Color32::from_black_alpha(60));
                 match slot_info.and_then(|(size, _)| self.cache.texture_for(ctx, &path, fitted(size, zoom_fit, area) * ppp).map(|t| (t, size))) {
@@ -121,13 +125,14 @@ impl App {
                                 zoom_fit = false;
                             }
                         } else {
-                            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                                egui::ScrollArea::both().auto_shrink(false).show_hinted(ui, |ui| {
-                                    let r = ui.add(egui::Image::new((tex, shown)).sense(Sense::click()));
-                                    if r.on_hover_text(tip).clicked() {
-                                        zoom_fit = true;
-                                    }
-                                });
+                            // A child that doesn't touch this layout: the area is already allocated
+                            // (a scope here would add it again, growing the window every frame).
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                            egui::ScrollArea::both().auto_shrink(false).show_hinted(&mut child, |ui| {
+                                let r = ui.add(egui::Image::new((tex, shown)).sense(Sense::click()));
+                                if r.on_hover_text(tip).clicked() {
+                                    zoom_fit = true;
+                                }
                             });
                         }
                     }
@@ -139,8 +144,8 @@ impl App {
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(13.0), TEXT_DIM);
                     }
                 }
-                ui.add_space(6.0);
-                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), FOOTER_H), Layout::right_to_left(Align::Center), |ui| {
+                let mut footer_ui = ui.new_child(egui::UiBuilder::new().max_rect(footer).layout(Layout::right_to_left(Align::Center)));
+                footer_ui.scope(|ui| {
                     if ui.button("Open").on_hover_text("Open in the default image viewer").clicked() {
                         let _ = std::process::Command::new("explorer.exe").arg(&path).spawn();
                     }
@@ -157,6 +162,9 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(path.display().to_string()).color(TEXT_FAINT).size(12.0)).truncate());
                     });
                 });
+                // Claim exactly the window's rect: no more (it would grow), no less (it would
+                // shrink back to the header).
+                ui.expand_to_include_rect(full);
             });
         if let Some(v) = &mut self.viewer {
             v.zoom_fit = zoom_fit;
