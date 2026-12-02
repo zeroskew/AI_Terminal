@@ -445,7 +445,7 @@ impl App {
             _ => String::new(),
         };
         let ctx = ui.ctx().clone();
-        let mut open: Option<PathBuf> = None;
+        let mut open: Option<usize> = None;
         let mut restart = false;
         let mut show_context = false;
         let mut change_model = false;
@@ -657,7 +657,7 @@ impl App {
                         view::hover_preview(ui, &mut self.cache, path, &format!("Pasted image {} of {n}", i + 1), "Click to open");
                     }
                     if resp.clicked() {
-                        open = Some(path.clone());
+                        open = Some(i);
                     }
                 }
                 let (cr, chip) = ui.allocate_exact_size(Vec2::new(chip_w, 24.0), Sense::click());
@@ -684,7 +684,7 @@ impl App {
                                     let resp = thumb(ui, &mut self.cache, &ctx, path, GALLERY_CELL).on_hover_cursor(egui::CursorIcon::PointingHand);
                                     let name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                                     if resp.on_hover_text(format!("Pasted image {} of {n}\n{name}\nClick to open", i + 1)).clicked() {
-                                        open = Some((*path).clone());
+                                        open = Some(*i);
                                         ui.close();
                                     }
                                 }
@@ -694,8 +694,8 @@ impl App {
                 });
             });
         });
-        if let Some(p) = open {
-            self.viewer = Some(Viewer { path: p, list, zoom_fit: true });
+        if let Some(i) = open {
+            self.viewer = Some(Viewer::new(list, i));
         }
         if restart {
             self.restart(&ctx, id);

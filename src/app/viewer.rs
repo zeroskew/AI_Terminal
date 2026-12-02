@@ -5,18 +5,31 @@ use super::*;
 impl App {
     pub(super) fn viewer(&mut self, ctx: &egui::Context) {
         let Some(v) = &mut self.viewer else { return };
-        // Arrow keys step through the session's pasted images.
-        if let Some(i) = v.list.iter().position(|p| *p == v.path) {
-            if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) && i > 0 {
-                v.path = v.list[i - 1].clone();
-            }
-            if ctx.input(|i| i.key_pressed(Key::ArrowRight)) && i + 1 < v.list.len() {
-                v.path = v.list[i + 1].clone();
-            }
-        }
-        let path = v.path.clone();
-        let pos = v.list.iter().position(|p| *p == path);
+        // Arrow keys, Home/End and the mouse's back/forward buttons step through the session's
+        // pasted images.
         let total = v.list.len();
+        let last = total.saturating_sub(1);
+        v.idx = v.idx.min(last);
+        ctx.input(|inp| {
+            if (inp.key_pressed(Key::ArrowLeft) || inp.pointer.button_pressed(egui::PointerButton::Extra1)) && v.idx > 0 {
+                v.idx -= 1;
+            }
+            if (inp.key_pressed(Key::ArrowRight) || inp.pointer.button_pressed(egui::PointerButton::Extra2)) && v.idx < last {
+                v.idx += 1;
+            }
+            if inp.key_pressed(Key::Home) {
+                v.idx = 0;
+            }
+            if inp.key_pressed(Key::End) {
+                v.idx = last;
+            }
+        });
+        let Some(path) = v.list.get(v.idx).cloned() else {
+            self.viewer = None;
+            return;
+        };
+        let i = v.idx;
+        let mut step: isize = 0;
         let mut zoom_fit = v.zoom_fit;
         let screen = ctx.content_rect();
         let mut close = false;
@@ -43,7 +56,7 @@ impl App {
                 if let Some((_, size, bytes)) = slot_info {
                     ui.label(RichText::new(format!("{}×{}  ·  {}", size[0], size[1], images::human_size(bytes))).color(TEXT_DIM).size(12.5));
                 }
-                if let (Some(i), true) = (pos, total > 1) {
+                if total > 1 {
                     ui.label(RichText::new(format!("{} / {total}  (← →)", i + 1)).color(TEXT_FAINT).size(12.5));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -57,13 +70,22 @@ impl App {
                 Some((tex, size, _)) => {
                     let s = Vec2::new(size[0] as f32, size[1] as f32);
                     let k = if zoom_fit { (max.x / s.x).min((max.y - 70.0) / s.y).min(1.0) } else { 1.0 };
-                    egui::ScrollArea::both().max_width(max.x).max_height(max.y - 70.0).show_hinted(ui, |ui| {
+                    let area = egui::ScrollArea::both().max_width(max.x).max_height(max.y - 70.0).show_hinted(ui, |ui| {
                         let r = ui.add(egui::Image::new((tex, s * k)).sense(Sense::click()));
                         if r.clicked() {
                             zoom_fit = !zoom_fit;
                         }
                         r.on_hover_text(if zoom_fit { "Click for actual size" } else { "Click to fit" });
                     });
+                    if total > 1 {
+                        let rect = area.inner_rect;
+                        if nav_button(ui, rect, true, i > 0) {
+                            step = -1;
+                        }
+                        if nav_button(ui, rect, false, i < total - 1) {
+                            step = 1;
+                        }
+                    }
                 }
                 None => {
                     ui.label(match self.cache.get(ctx, &path) {
@@ -96,6 +118,7 @@ impl App {
         }
         if let Some(v) = &mut self.viewer {
             v.zoom_fit = zoom_fit;
+            v.idx = v.idx.saturating_add_signed(step).min(v.list.len().saturating_sub(1));
         }
         if copy_path {
             ctx.copy_text(path.display().to_string());
@@ -141,5 +164,27 @@ impl App {
             });
         });
         ctx.request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+/// A round previous/next button over the left or right edge of the image area. Returns whether it
+/// was clicked; drawn dimmed and inert at the ends of the list.
+fn nav_button(ui: &mut Ui, area: egui::Rect, left: bool, enabled: bool) -> bool {
+    let r = 20.0;
+    let c = egui::pos2(if left { area.left() + r + 10.0 } else { area.right() - r - 10.0 }, area.center().y);
+    let rect = egui::Rect::from_center_size(c, Vec2::splat(r * 2.0));
+    let resp = ui.interact(rect, egui::Id::unique(if left { "viewer_nav_prev" } else { "viewer_nav_next" }), if enabled { Sense::click() } else { Sense::hover() });
+    let hot = enabled && resp.hovered();
+    let p = ui.painter();
+    p.circle(c, r, Color32::from_black_alpha(if hot { 210 } else { 150 }), Stroke::new(1.0, if hot { TEXT_DIM } else { BORDER }));
+    let col = if !enabled { TEXT_FAINT.gamma_multiply(0.5) } else if hot { TEXT } else { TEXT_DIM };
+    let d = if left { -1.0 } else { 1.0 };
+    let pts = vec![c + Vec2::new(-d * 4.0, -8.0), c + Vec2::new(d * 4.0, 0.0), c + Vec2::new(-d * 4.0, 8.0)];
+    p.add(egui::Shape::line(pts, Stroke::new(2.2, col)));
+    if enabled {
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if left { "Previous image (←)" } else { "Next image (→)" });
+        resp.clicked()
+    } else {
+        false
     }
 }

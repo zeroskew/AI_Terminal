@@ -610,10 +610,19 @@ struct Pending {
 }
 
 struct Viewer {
-    path: PathBuf,
-    /// Images to step through with the arrow keys (the session's pastes).
+    /// Images to step through (the session's pastes); never empty.
     list: Vec<PathBuf>,
+    /// The shown image's position in `list`. Tracked by index, not path: the same file can
+    /// appear in the list more than once.
+    idx: usize,
     zoom_fit: bool,
+}
+
+impl Viewer {
+    fn new(list: Vec<PathBuf>, idx: usize) -> Self {
+        let idx = idx.min(list.len().saturating_sub(1));
+        Viewer { list, idx, zoom_fit: true }
+    }
 }
 
 pub struct App {
@@ -1034,7 +1043,7 @@ impl App {
         for w in args.windows(2) {
             if w[0] == "--view-image" {
                 let p = PathBuf::from(&w[1]);
-                app.viewer = Some(Viewer { path: p.clone(), list: vec![p], zoom_fit: true });
+                app.viewer = Some(Viewer::new(vec![p], 0));
             }
         }
         for w in args.windows(2) {
@@ -1858,8 +1867,10 @@ impl eframe::App for App {
                 },
                 Action::View(p) => {
                     let list = self.active_tab().map(|t| t.sess.pasted_images.clone()).unwrap_or_default();
-                    let list = if list.contains(&p) { list } else { vec![p.clone()] };
-                    self.viewer = Some(Viewer { path: p, list, zoom_fit: true });
+                    self.viewer = Some(match list.iter().rposition(|x| *x == p) {
+                        Some(i) => Viewer::new(list, i),
+                        None => Viewer::new(vec![p], 0),
+                    });
                 }
             }
         }
