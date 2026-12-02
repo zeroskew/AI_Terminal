@@ -616,14 +616,14 @@ struct Viewer {
     /// appear in the list more than once.
     idx: usize,
     zoom_fit: bool,
-    /// The size the last loaded image was drawn at, held while the next one loads.
-    last_shown: Option<Vec2>,
+    /// The image area's size last frame, for loading the neighbouring images at their drawn size.
+    region: Option<Vec2>,
 }
 
 impl Viewer {
     fn new(list: Vec<PathBuf>, idx: usize) -> Self {
         let idx = idx.min(list.len().saturating_sub(1));
-        Viewer { list, idx, zoom_fit: true, last_shown: None }
+        Viewer { list, idx, zoom_fit: true, region: None }
     }
 }
 

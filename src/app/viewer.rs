@@ -31,87 +31,116 @@ impl App {
         let i = v.idx;
         let mut step: isize = 0;
         let mut zoom_fit = v.zoom_fit;
-        let last_shown = v.last_shown;
+        let region = v.region;
         let neighbours: Vec<PathBuf> = [i.wrapping_sub(1), i + 1, i + 2].iter().filter_map(|&j| v.list.get(j).cloned()).collect();
-        let screen = ctx.content_rect();
-        let max = Vec2::new(screen.width() * 0.86, screen.height() * 0.8);
+        let ppp = ctx.pixels_per_point();
         // Load the images either side ahead of time (at the size they'll be drawn), so stepping
         // shows them at once instead of a "Loading…" frame and a blurry-then-sharp swap.
-        for n in &neighbours {
-            if let Slot::Ready { size, .. } = self.cache.get(ctx, n) {
-                let shown = fitted(*size, zoom_fit, max);
-                let _ = self.cache.texture_for(ctx, n, shown * ctx.pixels_per_point());
+        if let Some(region) = region {
+            for n in &neighbours {
+                if let Slot::Ready { size, .. } = self.cache.get(ctx, n) {
+                    let shown = fitted(*size, zoom_fit, region);
+                    let _ = self.cache.texture_for(ctx, n, shown * ppp);
+                }
             }
         }
-        let mut close = false;
+        let mut close = ctx.input(|inp| inp.key_pressed(Key::Escape));
         let mut copy_path = false;
         let mut copy_image = false;
-        // The image is drawn at its fitted size; ask for a Lanczos copy of exactly that size.
-        let slot_info = match self.cache.get(ctx, &path) {
-            Slot::Ready { size, bytes, .. } => Some((*size, *bytes)),
-            _ => None,
+        let mut new_region = None;
+        let screen = ctx.content_rect();
+
+        // A dimmed backdrop that blocks the app behind; clicking it closes the viewer.
+        let backdrop = egui::Area::new(egui::Id::unique("viewer_backdrop")).order(egui::Order::Middle).fixed_pos(screen.min).interactable(true).fade_in(false).show(ctx, |ui| {
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+            ui.allocate_rect(screen, Sense::click())
+        });
+        if backdrop.inner.clicked() {
+            close = true;
         }
-        .and_then(|(size, bytes)| self.cache.texture_for(ctx, &path, fitted(size, zoom_fit, max) * ctx.pixels_per_point()).map(|t| (t, size, bytes)));
-        let mut shown_size = None;
-        // No fade-in: it would replay whenever the modal is rebuilt.
-        let viewer_id = egui::Id::unique("viewer");
-        let modal = egui::Modal::new(viewer_id).area(egui::Modal::default_area(viewer_id).fade_in(false)).frame(egui::Frame::new().fill(PANEL).corner_radius(10).stroke(Stroke::new(1.0, BORDER)).inner_margin(12)).show(ctx, |ui| {
-            ui.set_max_width(max.x);
-            ui.horizontal(|ui| {
-                widgets::paint_icon(ui.painter(), Icon::Image, ui.cursor().min + Vec2::new(8.0, 10.0), 14.0, TEXT_DIM);
-                ui.add_space(20.0);
-                ui.label(RichText::new(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).family(bold()).color(TEXT));
-                if let Some((_, size, bytes)) = slot_info {
-                    ui.label(RichText::new(format!("{}×{}  ·  {}", size[0], size[1], images::human_size(bytes))).color(TEXT_DIM).size(12.5));
-                }
-                if total > 1 {
-                    ui.add_space(6.0);
-                    if nav_button(ui, true, i > 0) {
-                        step = -1;
-                    }
-                    ui.label(RichText::new(format!("{} / {total}", i + 1)).color(TEXT_DIM).size(12.5));
-                    if nav_button(ui, false, i < total - 1) {
-                        step = 1;
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::corner_close_button(ui, 12.0).clicked() {
-                        close = true;
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            match slot_info {
-                Some((tex, size, _)) => {
-                    let shown = fitted(size, zoom_fit, max);
-                    shown_size = Some(shown);
-                    // Claim the image's full size up front: left to itself the scroll area sizes to
-                    // the space the modal had last frame, so the window would grow over several
-                    // frames towards a bigger image.
-                    let view = shown.min(max - Vec2::new(0.0, 70.0));
-                    egui::ScrollArea::both().max_width(max.x).max_height(max.y - 70.0).min_scrolled_width(view.x).min_scrolled_height(view.y).show_hinted(ui, |ui| {
-                        let r = ui.add(egui::Image::new((tex, shown)).sense(Sense::click()));
-                        if r.clicked() {
-                            zoom_fit = !zoom_fit;
+
+        // A resizable, movable window; egui remembers its size and position (across restarts
+        // too). The image is scaled to fit whatever size it has, so the window never jumps.
+        let size = Vec2::new((screen.width() * 0.8).clamp(480.0, 1800.0), (screen.height() * 0.85).clamp(320.0, 1200.0));
+        let win_id = egui::Id::unique("image_viewer_window");
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, win_id));
+        egui::Window::new("Image viewer")
+            .id(win_id)
+            .order(egui::Order::Foreground)
+            .title_bar(false)
+            .frame(egui::Frame::new().fill(PANEL).corner_radius(10).stroke(Stroke::new(1.0, BORDER)).inner_margin(12))
+            .default_size(size)
+            .default_pos(screen.center() - size / 2.0)
+            .min_size([420.0, 300.0])
+            .resizable(true)
+            .collapsible(false)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                let slot_info = match self.cache.get(ctx, &path) {
+                    Slot::Ready { size, bytes, .. } => Some((*size, *bytes)),
+                    _ => None,
+                };
+                ui.horizontal(|ui| {
+                    widgets::paint_icon(ui.painter(), Icon::Image, ui.cursor().min + Vec2::new(8.0, 10.0), 14.0, TEXT_DIM);
+                    ui.add_space(20.0);
+                    if total > 1 {
+                        if nav_button(ui, true, i > 0) {
+                            step = -1;
                         }
-                        r.on_hover_text(if zoom_fit { "Click for actual size" } else { "Click to fit" });
+                        ui.label(RichText::new(format!("{} / {total}", i + 1)).color(TEXT_DIM).size(12.5));
+                        if nav_button(ui, false, i < total - 1) {
+                            step = 1;
+                        }
+                        ui.add_space(6.0);
+                    }
+                    ui.label(RichText::new(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).family(bold()).color(TEXT));
+                    if let Some((size, bytes)) = slot_info {
+                        ui.label(RichText::new(format!("{}×{}  ·  {}", size[0], size[1], images::human_size(bytes))).color(TEXT_DIM).size(12.5));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::corner_close_button(ui, 12.0).clicked() {
+                            close = true;
+                        }
                     });
+                });
+                ui.add_space(6.0);
+                // The image area takes all the room the window has, less the footer.
+                const FOOTER_H: f32 = 30.0;
+                let area = Vec2::new(ui.available_width(), (ui.available_height() - FOOTER_H - 6.0).max(60.0));
+                let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                new_region = Some(area);
+                ui.painter().rect_filled(rect, 6.0, Color32::from_black_alpha(60));
+                match slot_info.and_then(|(size, _)| self.cache.texture_for(ctx, &path, fitted(size, zoom_fit, area) * ppp).map(|t| (t, size))) {
+                    Some((tex, size)) => {
+                        let shown = fitted(size, zoom_fit, area);
+                        let tip = if zoom_fit { "Click for actual size" } else { "Click to fit" };
+                        if zoom_fit {
+                            // Fitted: centred in the area.
+                            let r = ui.put(egui::Rect::from_center_size(rect.center(), shown), egui::Image::new((tex, shown)).sense(Sense::click()));
+                            if r.on_hover_text(tip).clicked() {
+                                zoom_fit = false;
+                            }
+                        } else {
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                                egui::ScrollArea::both().auto_shrink(false).show_hinted(ui, |ui| {
+                                    let r = ui.add(egui::Image::new((tex, shown)).sense(Sense::click()));
+                                    if r.on_hover_text(tip).clicked() {
+                                        zoom_fit = true;
+                                    }
+                                });
+                            });
+                        }
+                    }
+                    None => {
+                        let msg = match self.cache.get(ctx, &path) {
+                            Slot::Failed(e) => format!("Can't load the image: {e}"),
+                            _ => "Loading…".into(),
+                        };
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(13.0), TEXT_DIM);
+                    }
                 }
-                None => {
-                    // Keep the previous image's footprint while this one loads, so the window
-                    // doesn't collapse and spring back.
-                    let msg = match self.cache.get(ctx, &path) {
-                        Slot::Failed(e) => format!("Can't load the image: {e}"),
-                        _ => "Loading…".into(),
-                    };
-                    let (rect, _) = ui.allocate_exact_size(last_shown.unwrap_or(Vec2::new(480.0, 270.0)).min(max - Vec2::new(0.0, 70.0)), Sense::hover());
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(13.0), TEXT_DIM);
-                }
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(path.display().to_string()).color(TEXT_FAINT).size(12.0));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(6.0);
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), FOOTER_H), Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Open").on_hover_text("Open in the default image viewer").clicked() {
                         let _ = std::process::Command::new("explorer.exe").arg(&path).spawn();
                     }
@@ -124,21 +153,15 @@ impl App {
                     if ui.button("Copy path").clicked() {
                         copy_path = true;
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(path.display().to_string()).color(TEXT_FAINT).size(12.0)).truncate());
+                    });
                 });
             });
-        });
-        if modal.should_close() {
-            close = true;
-        }
         if let Some(v) = &mut self.viewer {
             v.zoom_fit = zoom_fit;
-            // The modal is centred using last frame's size: redo a frame whose size changed, so
-            // it never shows off-centre for a frame.
-            if shown_size.is_some() && shown_size != v.last_shown && v.last_shown.is_some() {
-                ctx.request_discard("image viewer resized");
-            }
-            if shown_size.is_some() {
-                v.last_shown = shown_size;
+            if new_region.is_some() {
+                v.region = new_region;
             }
             v.idx = v.idx.saturating_add_signed(step).min(v.list.len().saturating_sub(1));
         }
@@ -189,11 +212,11 @@ impl App {
     }
 }
 
-/// The size an image of `size` pixels is drawn at: fitted inside `max` (less room for the header
-/// and footer) and never enlarged, or its actual size.
-fn fitted(size: [usize; 2], zoom_fit: bool, max: Vec2) -> Vec2 {
-    let s = Vec2::new(size[0] as f32, size[1] as f32);
-    let k = if zoom_fit { (max.x / s.x).min((max.y - 70.0) / s.y).min(1.0) } else { 1.0 };
+/// The size an image of `size` pixels is drawn at: scaled down to fit `area` keeping its
+/// proportions (never enlarged past its actual size), or its actual size.
+fn fitted(size: [usize; 2], zoom_fit: bool, area: Vec2) -> Vec2 {
+    let s = Vec2::new(size[0] as f32, size[1] as f32).max(Vec2::splat(1.0));
+    let k = if zoom_fit { (area.x / s.x).min(area.y / s.y).min(1.0) } else { 1.0 };
     s * k
 }
 
