@@ -114,6 +114,16 @@ pub struct SavedSession {
     /// Orders the sidebar and decides which sessions the "keep the last N" limit archives.
     #[serde(default)]
     pub used: u64,
+    /// Images pasted or dropped into the session (the header strip and `[Image #N]` previews).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pasted_images: Vec<PathBuf>,
+    /// `Session::image_base`: how many of `pasted_images` came before the last `/clear`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub image_base: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A session from a previous run that isn't running: listed in the sidebar, started (resumed)
@@ -1191,6 +1201,17 @@ impl App {
             if let Some(t) = self.tabs.last_mut() {
                 t.pin = ss.pin;
                 t.sess.used = ss.used;
+                let mut pasted = ss.pasted_images;
+                // Sessions saved before pasted images were remembered: find them in the transcript.
+                if pasted.is_empty() && ss.profile.kind == agents::Kind::Claude {
+                    if let Some(id) = &ss.agent_id {
+                        pasted = agents::claude_pasted_images(&ss.project, id);
+                    }
+                }
+                // Images the paste-folder clean-up has deleted since are dropped.
+                let base = ss.image_base.min(pasted.len());
+                t.sess.image_base = pasted[..base].iter().filter(|p| p.is_file()).count();
+                t.sess.pasted_images = pasted.into_iter().filter(|p| p.is_file()).collect();
                 // Keep the old title until the program sets a new one.
                 if t.sess.title.is_none() {
                     t.sess.title = ss.title;
@@ -1208,6 +1229,7 @@ impl App {
         let Some(i) = self.tabs.iter().position(|t| t.sess.id == id) else { return };
         let opts = opts.unwrap_or_else(|| self.tabs[i].sess.opts.clone());
         let pasted = self.tabs[i].sess.pasted_images.clone();
+        let image_base = self.tabs[i].sess.image_base;
         let tt = self.tabs[i].sess.transcript_title.clone();
         let (project, profile, name, created) = (self.tabs[i].project.clone(), self.tabs[i].sess.profile.clone(), self.tabs[i].sess.name.clone(), self.tabs[i].created);
         let pin = self.tabs[i].pin;
@@ -1218,6 +1240,7 @@ impl App {
         match Session::spawn(new_id, name, profile, project.clone(), resume, opts, ctx) {
             Ok(mut sess) => {
                 sess.pasted_images = pasted;
+                sess.image_base = image_base;
                 sess.transcript_title = tt;
                 sess.used = used;
                 self.tabs[i] = Tab { project, created, pin, sess, view: ViewState::default(), bell: false };
@@ -1418,6 +1441,8 @@ impl App {
             archived: false,
             later: false,
             used: t.sess.used.max(t.created),
+            pasted_images: t.sess.pasted_images.clone(),
+            image_base: t.sess.image_base,
         };
         crate::dlog!("auto-close #{id} ({why}): {}", t.sess.display_name());
         let nid = self.next_id;
@@ -1658,6 +1683,8 @@ impl eframe::App for App {
                 archived: false,
                 later: false,
                 used: t.sess.used.max(t.created),
+                pasted_images: t.sess.pasted_images.clone(),
+                image_base: t.sess.image_base,
             })
             .collect();
         // Listed sessions that weren't started this time stay in the list.

@@ -706,6 +706,44 @@ pub fn claude_title(cwd: &Path, id: &str) -> Option<String> {
     None
 }
 
+/// Image files named in the typed prompts of a Claude transcript, in order (what was pasted or
+/// dropped into it), for sessions saved before their pasted images were remembered.
+pub fn claude_pasted_images(cwd: &Path, id: &str) -> Vec<PathBuf> {
+    let Some(path) = claude_dir(cwd).map(|d| d.join(format!("{id}.jsonl"))) else { return Vec::new() };
+    let Ok(f) = std::fs::File::open(&path) else { return Vec::new() };
+    let mut out = Vec::new();
+    for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
+        if !line.contains("\"type\":\"user\"") {
+            continue;
+        }
+        out.extend(prompt_image_paths(&line));
+    }
+    out
+}
+
+/// The image paths in one transcript line, if it is a typed prompt (tool results are skipped).
+fn prompt_image_paths(line: &str) -> Vec<PathBuf> {
+    // Cheap filter before parsing: most lines name no image at all.
+    let lower = line.to_ascii_lowercase();
+    if !crate::images::IMAGE_EXTS.iter().any(|e| lower.contains(&format!(".{e}"))) {
+        return Vec::new();
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return Vec::new() };
+    let c = &v["message"]["content"];
+    let texts: Vec<&str> = match c.as_str() {
+        Some(s) => vec![s],
+        None => c.as_array().into_iter().flatten().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect(),
+    };
+    texts
+        .into_iter()
+        .flat_map(crate::images::find_refs)
+        .filter_map(|r| match r.kind {
+            crate::images::RefKind::Path(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A Claude Code conversation found on disk (started by any app: the CLI, Claude's desktop app,
 /// other terminals), for listing it here so it can be resumed.
 #[derive(Clone, Debug)]
@@ -1194,6 +1232,16 @@ pub fn agy_title(id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_prompt_images() {
+        let typed = r#"{"type":"user","message":{"role":"user","content":"\"C:\\Temp\\AI_Terminal\\paste\\paste-AB.png\" why? also C:\\x\\shot.JPG"}}"#;
+        assert_eq!(prompt_image_paths(typed), vec![PathBuf::from(r"C:\Temp\AI_Terminal\paste\paste-AB.png"), PathBuf::from(r"C:\x\shot.JPG")]);
+        let parts = r#"{"type":"user","message":{"content":[{"type":"text","text":"see \"D:\\a b\\c.png\""},{"type":"image","source":{}}]}}"#;
+        assert_eq!(prompt_image_paths(parts), vec![PathBuf::from(r"D:\a b\c.png")]);
+        let tool = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"wrote C:\\out\\x.png"}]}}"#;
+        assert!(prompt_image_paths(tool).is_empty());
+    }
 
     #[test]
     fn prompt_names_skip_pasted_images() {

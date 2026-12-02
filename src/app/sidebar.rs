@@ -48,6 +48,8 @@ impl App {
                 archived: false,
                 later: false,
                 used: f.used,
+                pasted_images: Vec::new(),
+                image_base: 0,
             };
             let id = self.next_id;
             self.next_id += 1;
@@ -166,7 +168,7 @@ impl App {
             used: d.saved.used.max(d.saved.created),
             exited: None,
             unseen: false,
-            images: 0,
+            images: d.saved.pasted_images.len(),
             resumable: d.saved.agent_id.is_some(),
             unrestricted: d.saved.opts.unrestricted,
             attention: false,
@@ -518,8 +520,9 @@ impl App {
                     p.text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, label, egui::FontId::proportional(11.5), c);
                 } else if n > 0 {
                     let x = rect.right() - 10.0;
-                    p.text(egui::pos2(x, rect.center().y), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::proportional(11.5), TEXT_DIM);
-                    widgets::paint_icon(p, Icon::Image, egui::pos2(x - 15.0, rect.center().y), 12.0, TEXT_DIM);
+                    let t = p.text(egui::pos2(x, rect.center().y), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::proportional(11.5), TEXT_DIM);
+                    // Left of the number, however many digits it has.
+                    widgets::paint_icon(p, Icon::Image, egui::pos2(t.left() - 10.0, rect.center().y), 12.0, TEXT_DIM);
                 }
                 // Single-click mode: a click opens, a double click renames. Double-click mode: a
                 // double click opens (rename is in the right-click menu).
