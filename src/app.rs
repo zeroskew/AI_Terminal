@@ -107,6 +107,9 @@ pub struct SavedSession {
     /// Pinned to the top (order among pinned); 0 = not pinned.
     #[serde(default)]
     pub pin: u32,
+    /// In the Starred group at the very top (above Pinned).
+    #[serde(default)]
+    pub starred: bool,
     /// Moved to the Archived group (hidden from the list until expanded).
     #[serde(default)]
     pub archived: bool,
@@ -170,6 +173,8 @@ struct Row {
     /// Why it needs you (Claude's message), when it does.
     attention_msg: Option<String>,
     pin: u32,
+    /// In the Starred group.
+    starred: bool,
     /// In the Archived group.
     archived: bool,
     /// In the Saved for later group.
@@ -548,6 +553,8 @@ struct Tab {
     created: u64,
     /// Pinned to the top of the list (order among pinned, 1-based); 0 = not pinned.
     pin: u32,
+    /// In the Starred group at the very top (above Pinned).
+    starred: bool,
     /// The terminal rang the bell since the last frame.
     bell: bool,
     sess: Session,
@@ -1253,7 +1260,7 @@ impl App {
         }
         match Session::spawn(id, name, profile.clone(), project.clone(), resume, opts, ctx) {
             Ok(sess) => {
-                self.tabs.push(Tab { project, created, pin: 0, sess, view: ViewState::default(), bell: false });
+                self.tabs.push(Tab { project, created, pin: 0, starred: false, sess, view: ViewState::default(), bell: false });
                 self.select_session(id);
                 true
             }
@@ -1274,6 +1281,7 @@ impl App {
             self.dormant.remove(i);
             if let Some(t) = self.tabs.last_mut() {
                 t.pin = ss.pin;
+                t.starred = ss.starred;
                 t.sess.used = ss.used;
                 let mut pasted = ss.pasted_images;
                 // Sessions saved before pasted images were remembered: find them in the transcript.
@@ -1307,6 +1315,7 @@ impl App {
         let tt = self.tabs[i].sess.transcript_title.clone();
         let (project, profile, name, created) = (self.tabs[i].project.clone(), self.tabs[i].sess.profile.clone(), self.tabs[i].sess.name.clone(), self.tabs[i].created);
         let pin = self.tabs[i].pin;
+        let starred = self.tabs[i].starred;
         let used = self.tabs[i].sess.used;
         let new_id = self.next_id;
         self.next_id += 1;
@@ -1317,7 +1326,7 @@ impl App {
                 sess.image_base = image_base;
                 sess.transcript_title = tt;
                 sess.used = used;
-                self.tabs[i] = Tab { project, created, pin, sess, view: ViewState::default(), bell: false };
+                self.tabs[i] = Tab { project, created, pin, starred, sess, view: ViewState::default(), bell: false };
                 self.select_session(new_id);
             }
             Err(e) => self.toast(format!("Couldn't restart: {e}"), RED, ctx),
@@ -1498,6 +1507,22 @@ impl App {
         }
     }
 
+    /// Stars a session (it moves to the Starred group, leaving Pinned) or unstars it.
+    fn set_starred(&mut self, id: u64, on: bool) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.sess.id == id) {
+            t.starred = on;
+            if on {
+                t.pin = 0;
+            }
+        }
+        if let Some(d) = self.dormant.iter_mut().find(|d| d.id == id) {
+            d.saved.starred = on;
+            if on {
+                d.saved.pin = 0;
+            }
+        }
+    }
+
     /// Turns a running session into a listed one (it resumes when clicked): auto-close.
     fn park(&mut self, id: u64, why: &str) {
         let Some(i) = self.tabs.iter().position(|t| t.sess.id == id) else { return };
@@ -1512,6 +1537,7 @@ impl App {
             opts: t.sess.opts.clone(),
             cost: t.sess.cost.map(|c| c.usd),
             pin: t.pin,
+            starred: t.starred,
             archived: false,
             later: false,
             used: t.sess.used.max(t.created),
@@ -1767,6 +1793,7 @@ impl eframe::App for App {
                 opts: t.sess.opts.clone(),
                 cost: t.sess.cost.map(|c| c.usd),
                 pin: t.pin,
+                starred: t.starred,
                 archived: false,
                 later: false,
                 used: t.sess.used.max(t.created),

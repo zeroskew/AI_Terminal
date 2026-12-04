@@ -45,6 +45,7 @@ impl App {
                 opts: Default::default(),
                 cost: None,
                 pin: 0,
+                starred: false,
                 archived: false,
                 later: false,
                 used: f.used,
@@ -63,7 +64,7 @@ impl App {
     }
 
     /// "Keep the last N sessions": per project, listed sessions past the N most recently used
-    /// move to Archived. Running, pinned and saved-for-later sessions are never archived (running
+    /// move to Archived. Running, starred, pinned and saved-for-later sessions are never archived (running
     /// ones count towards N).
     pub(super) fn auto_archive(&mut self) {
         let keep = self.s.keep_sessions as usize;
@@ -71,12 +72,12 @@ impl App {
             return;
         }
         for p in self.s.projects.iter().map(|p| p.path.clone()).collect::<Vec<_>>() {
-            let running = self.tabs.iter().filter(|t| t.project == p && t.pin == 0).count();
+            let running = self.tabs.iter().filter(|t| t.project == p && t.pin == 0 && !t.starred).count();
             let mut listed: Vec<(u64, usize)> = self
                 .dormant
                 .iter()
                 .enumerate()
-                .filter(|(_, d)| d.saved.project == p && !d.saved.archived && !d.saved.later && d.saved.pin == 0)
+                .filter(|(_, d)| d.saved.project == p && !d.saved.archived && !d.saved.later && d.saved.pin == 0 && !d.saved.starred)
                 .map(|(i, d)| (d.saved.used.max(d.saved.created), i))
                 .collect();
             if running + listed.len() <= keep {
@@ -97,11 +98,13 @@ impl App {
                 d.saved.archived = true;
                 d.saved.later = false;
                 d.saved.pin = 0;
+                d.saved.starred = false;
             }
         } else if let Some(d) = self.dormant.iter_mut().find(|d| d.id == id) {
             d.saved.archived = true;
             d.saved.later = false;
             d.saved.pin = 0;
+            d.saved.starred = false;
         }
     }
 
@@ -114,11 +117,13 @@ impl App {
                 d.saved.later = true;
                 d.saved.archived = false;
                 d.saved.pin = 0;
+                d.saved.starred = false;
             }
         } else if let Some(d) = self.dormant.iter_mut().find(|d| d.id == id) {
             d.saved.later = true;
             d.saved.archived = false;
             d.saved.pin = 0;
+            d.saved.starred = false;
         }
     }
 
@@ -152,6 +157,7 @@ impl App {
             busy: t.sess.busy && t.sess.exited.is_none(),
             attention_msg: t.sess.attention.clone(),
             pin: t.pin,
+            starred: t.starred,
             archived: false,
             later: false,
             created: t.created,
@@ -176,6 +182,7 @@ impl App {
             busy: false,
             attention_msg: None,
             pin: d.saved.pin,
+            starred: d.saved.starred,
             archived: d.saved.archived,
             later: d.saved.later,
             created: d.saved.created,
@@ -184,11 +191,12 @@ impl App {
             effort: d.saved.opts.effort.clone(),
         }));
         let on_top = self.s.active_on_top;
-        // Pinned first (in their order), then the active (running) ones if set, then the rest;
+        // Starred first, then pinned (in their order), then the active (running) ones if set, then the rest;
         // most recently used first within each; then Saved for later, then Archived.
         v.sort_by(|a, b| {
             (a.archived, a.later)
                 .cmp(&(b.archived, b.later))
+                .then_with(|| (!a.starred).cmp(&!b.starred))
                 .then_with(|| (a.pin == 0, a.pin).cmp(&(b.pin == 0, b.pin)))
                 .then_with(|| if on_top { (!a.is_active()).cmp(&!b.is_active()) } else { std::cmp::Ordering::Equal })
                 .then_with(|| (b.used, b.id).cmp(&(a.used, a.id)))
@@ -326,6 +334,7 @@ impl App {
         let mut resume_req = None;
         let mut mode_req: Option<(u64, bool)> = None;
         let mut pin_req: Option<(u64, bool)> = None;
+        let mut star_req: Option<(u64, bool)> = None;
         let mut settings_req: Option<u64> = None;
         let mut archive_req: Option<(u64, bool)> = None;
         let mut toggle_archived = false;
@@ -374,6 +383,8 @@ impl App {
                     "Archived".to_string()
                 } else if row.later {
                     "Saved for later".to_string()
+                } else if row.starred {
+                    "Starred".to_string()
                 } else if row.pin > 0 {
                     "Pinned".to_string()
                 } else if self.s.active_on_top && row.is_active() {
@@ -582,6 +593,7 @@ impl App {
                 let detail = format!("{}{info}{state}{now}", head.join(" · "));
                 let (live, resumable, unrestricted, agent) = (row.live, row.resumable, row.unrestricted, row.profile.is_agent());
                 let pinned = row.pin > 0;
+                let starred = row.starred;
                 let is_archived = row.archived;
                 let is_later = row.later;
                 let tip_name = name.clone();
@@ -593,6 +605,10 @@ impl App {
                     if ui.button("Rename").clicked() {
                         self.renaming = Some((id, name.clone()));
                         self.rename_focus = true;
+                        ui.close();
+                    }
+                    if !is_archived && !is_later && ui.button(if starred { "Unstar" } else { "Star" }).on_hover_text(if starred { "Out of the Starred group" } else { "Move it to the Starred group at the top" }).clicked() {
+                        star_req = Some((id, !starred));
                         ui.close();
                     }
                     if !is_archived && !is_later && ui.button(if pinned { "Unpin" } else { "Pin to top" }).clicked() {
@@ -748,8 +764,12 @@ impl App {
         if let Some(id) = resume_req {
             self.resume(&ctx, id);
         }
+        if let Some((id, on)) = star_req {
+            self.set_starred(id, on);
+        }
         if let Some((id, on)) = pin_req {
             if on {
+                self.set_starred(id, false);
                 let next = self.tabs.iter().map(|t| t.pin).chain(self.dormant.iter().map(|d| d.saved.pin)).max().unwrap_or(0) + 1;
                 self.set_pin(id, next);
             } else {

@@ -684,7 +684,7 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.s.keep_sessions).range(0..=500).speed(0.2));
             ui.label("sessions per project in the list");
         });
-        ui.label(RichText::new("Older ones move to the Archived group at the bottom of the list (still resumable; right-click > Restore to list brings one back). Running, pinned and Saved for later sessions are never archived. 0 = keep all.").size(12.0).color(TEXT_FAINT));
+        ui.label(RichText::new("Older ones move to the Archived group at the bottom of the list (still resumable; right-click > Restore to list brings one back). Running, starred, pinned and Saved for later sessions are never archived. 0 = keep all.").size(12.0).color(TEXT_FAINT));
         ui.horizontal(|ui| {
             ui.label("Open a session in the list with a");
             ui.radio_value(&mut self.s.sessions_double_click, false, "Single click");

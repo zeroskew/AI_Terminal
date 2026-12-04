@@ -205,11 +205,12 @@ after saving.
   `%APPDATA%\AI Terminal\pricing.json`.
 - **Model**: the header shows the model of the latest reply next to the agent ("Claude · Opus 5.5"),
   so it stays visible after the startup banner has scrolled away and follows `/model` switches.
-- **Order**: drag project tabs to reorder them; right-click a session > Pin to top, and drag pinned
+- **Order**: drag project tabs to reorder them; right-click a session > Star to move it to the
+  **Starred** group at the very top (above Pinned); right-click > Pin to top, and drag pinned
   sessions to order them.
 - **Archive**: each project lists its 20 most recently used sessions (Options > General > Sessions
   > "Keep the last N sessions", 0 = all); older ones move to the collapsed **Archived** group at
-  the bottom of the list. Running and pinned sessions are never archived. Right-click a session >
+  the bottom of the list. Running, starred and pinned sessions are never archived. Right-click a session >
   Archive / Restore to list; click an archived one to resume it. The filter also searches the
   archive.
 - **Idle**: the app doesn't redraw while nothing changes (0 CPU when idle).
