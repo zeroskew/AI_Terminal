@@ -240,7 +240,7 @@ impl App {
             ui.label(RichText::new(name).family(bold()).size(20.0).color(TEXT));
             ui.label(RichText::new(project.display().to_string()).color(TEXT_FAINT));
             ui.add_space(16.0);
-            let (def, variant) = self.default_launch();
+            let (def, variant) = self.default_launch(&project);
             let label = launch::launch_label(&def, variant);
             // The two buttons side by side, centred (primary_button is text width + 40).
             let text_w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::new(13.5, bold()), TEXT).size().x + 40.0;

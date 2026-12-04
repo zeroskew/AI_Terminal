@@ -24,11 +24,22 @@ pub(super) fn launch_label(p: &Profile, variant: &str) -> String {
 }
 
 impl App {
-    /// The default launch (New-session button, project page, the "new default session" key):
-    /// its profile and variant; plain when the saved variant doesn't apply to the profile.
-    pub(super) fn default_launch(&self) -> (Profile, &'static str) {
-        let p = self.default_profile();
-        let v = match self.s.default_variant.as_str() {
+    /// The project's own default launch (profile name, variant), when it has one whose agent
+    /// is installed.
+    fn project_default(&self, project: &Path) -> Option<(String, String)> {
+        let d = self.s.projects.iter().find(|p| p.path == project)?.default_launch.clone()?;
+        self.profiles.iter().any(|p| p.name == d.0).then_some(d)
+    }
+
+    /// The default launch in `project` (New-session button, project page, the "new default
+    /// session" key): the project's own default, else the global one; its profile and variant
+    /// (plain when the saved variant doesn't apply to the profile).
+    pub(super) fn default_launch(&self, project: &Path) -> (Profile, &'static str) {
+        let (p, variant) = match self.project_default(project) {
+            Some((name, v)) => (self.profiles.iter().find(|p| p.name == name).cloned().unwrap_or_else(|| self.default_profile()), v),
+            None => (self.default_profile(), self.s.default_variant.clone()),
+        };
+        let v = match variant.as_str() {
             VARIANT_UNRESTRICTED if p.kind.unrestricted_flag().is_some() => VARIANT_UNRESTRICTED,
             VARIANT_SETTINGS if p.is_agent() => VARIANT_SETTINGS,
             _ => "",
@@ -38,7 +49,7 @@ impl App {
 
     /// Runs the default launch in `project`.
     pub(super) fn launch_default(&mut self, ctx: &egui::Context, project: PathBuf) {
-        let (p, v) = self.default_launch();
+        let (p, v) = self.default_launch(&project);
         match v {
             VARIANT_SETTINGS => self.open_launch_dialog(project, p, None),
             _ => self.new_default(ctx, project, p, v == VARIANT_UNRESTRICTED),
@@ -48,7 +59,13 @@ impl App {
     /// The New-session menu: per agent "New X session", "(unrestricted)", "(model) ▸",
     /// "(with settings)", then "New Shell (…)" per shell.
     pub(super) fn new_session_menu(&mut self, ui: &mut Ui, ctx: &egui::Context, project: &Path) {
-        ui.set_min_width(330.0);
+        // Wide enough for the longest row label plus both default links side by side.
+        {
+            let w = |t: &str, size: f32| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(size), TEXT).size().x;
+            let longest = self.profiles.iter().map(|p| w(&launch_label(p, if p.is_agent() { VARIANT_SETTINGS } else { "" }), 14.0)).fold(0.0, f32::max);
+            let links = w(LINK_SET_GLOBAL, 12.5) + w(LINK_SEP, 12.5) + w(LINK_SET_PROJECT, 12.5);
+            ui.set_min_width((36.0 + longest + 24.0 + links + 12.0).max(330.0));
+        }
         // Pick up agent CLIs installed (or removed) while the app runs; a handful of file checks.
         if self.profiles_at.elapsed() > std::time::Duration::from_secs(3) {
             let fresh = Profile::detect();
@@ -64,14 +81,28 @@ impl App {
         let mut with_model: Option<(Profile, Option<String>)> = None; // (profile, model | None = CLI default)
         let loading = self.catalog_loading();
         let mut refresh = false;
-        let mut set_default: Option<(String, &str)> = None; // (profile name, variant)
-        let (def_profile, def_variant) = self.default_launch();
-        let def_profile = def_profile.name;
-        // A launch row with its default marker; true when clicked.
+        let mut set_default: Option<(DefaultAction, String, &str)> = None; // (action, profile name, variant)
+        // The global default as the menu shows it (variant normalised like `default_launch`).
+        let global = {
+            let p = self.default_profile();
+            let v = match self.s.default_variant.as_str() {
+                VARIANT_UNRESTRICTED if p.kind.unrestricted_flag().is_some() => VARIANT_UNRESTRICTED,
+                VARIANT_SETTINGS if p.is_agent() => VARIANT_SETTINGS,
+                _ => "",
+            };
+            (p.name, v)
+        };
+        let proj_def = self.project_default(project);
+        // A launch row with its default markers; true when clicked.
         let mut row = |ui: &mut Ui, p: &Profile, variant: &'static str| -> bool {
-            let (clicked, make_default) = menu_item_default(ui, agent_icon(p), &launch_label(p, variant), p.name == def_profile && def_variant == variant);
-            if make_default {
-                set_default = Some((p.name.clone(), variant));
+            let mark = DefaultMark {
+                global: p.name == global.0 && variant == global.1,
+                project: proj_def.as_ref().is_some_and(|(n, v)| *n == p.name && v == variant),
+                project_has: proj_def.is_some(),
+            };
+            let (clicked, action) = menu_item_default(ui, agent_icon(p), &launch_label(p, variant), mark);
+            if let Some(a) = action {
+                set_default = Some((a, p.name.clone(), variant));
             }
             clicked
         };
@@ -118,9 +149,18 @@ impl App {
                 chosen = Some((p.clone(), Some(false)));
             }
         }
-        if let Some((name, variant)) = set_default {
-            self.s.default_profile = name;
-            self.s.default_variant = variant.to_string();
+        if let Some((action, name, variant)) = set_default {
+            match action {
+                DefaultAction::SetGlobal => {
+                    self.s.default_profile = name;
+                    self.s.default_variant = variant.to_string();
+                }
+                DefaultAction::SetProject | DefaultAction::ClearProject => {
+                    if let Some(pr) = self.s.projects.iter_mut().find(|p| p.path == project) {
+                        pr.default_launch = (action == DefaultAction::SetProject).then(|| (name, variant.to_string()));
+                    }
+                }
+            }
         }
         // Agent CLIs that weren't found: install them from here.
         // Agent CLIs that weren't found: install them from here (same table and action as

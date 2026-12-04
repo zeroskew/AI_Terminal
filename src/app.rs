@@ -69,6 +69,9 @@ pub struct Project {
     /// Favourites missing from it go after the listed ones, sorted by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fav_order: Vec<String>,
+    /// This project's own default launch (profile name, variant), overriding the global one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_launch: Option<(String, String)>,
 }
 
 impl Project {
@@ -207,30 +210,90 @@ struct LaunchDialog {
     restart: Option<u64>,
 }
 
-/// A launch row that can be the default (what the New-session button runs): "default" at the
-/// right of the default row, a "set as default" link there on the others while hovered.
-/// Returns (row clicked, "set as default" clicked).
-fn menu_item_default(ui: &mut Ui, icon: (Icon, Color32), label: &str, is_default: bool) -> (bool, bool) {
+/// Whether a launch row is the global default and/or the current project's own default.
+#[derive(Clone, Copy, Default)]
+struct DefaultMark {
+    global: bool,
+    project: bool,
+    /// The project has its own default (on this row or another one).
+    project_has: bool,
+}
+
+/// What a launch row's default links asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum DefaultAction {
+    SetGlobal,
+    SetProject,
+    ClearProject,
+}
+
+/// The link texts of `menu_item_default` (also used to size the menu).
+const LINK_SET_GLOBAL: &str = "Set As Global Default";
+const LINK_SET_PROJECT: &str = "Set For This Project Only";
+const LINK_CLEAR_PROJECT: &str = "Use Global Default";
+const LINK_SEP: &str = "  |  ";
+
+/// A launch row that can be the default (what the New-session button runs). At its right:
+/// "default" / "project default" / "global default" tags, and while hovered the links
+/// "Set As Global Default | Set For This Project Only" (or "Use Global Default" on the
+/// project's own default). Returns (row clicked, link clicked).
+fn menu_item_default(ui: &mut Ui, icon: (Icon, Color32), label: &str, mark: DefaultMark) -> (bool, Option<DefaultAction>) {
     let resp = menu_row(ui, icon, label, false);
     let r = resp.rect;
     let font = egui::FontId::proportional(12.5);
-    let at = egui::pos2(r.right() - 12.0, r.center().y);
-    if is_default {
-        ui.painter().text(at, egui::Align2::RIGHT_CENTER, "default", font, TEXT_FAINT);
-        return (resp.clicked(), false);
-    }
+    let mut x = r.right() - 12.0;
+    let y = r.center().y;
+    let effective = mark.project || (mark.global && !mark.project_has);
     if !resp.contains_pointer() {
-        return (resp.clicked(), false);
+        let tag = if mark.project {
+            Some("project default")
+        } else if effective {
+            Some("default")
+        } else if mark.global {
+            Some("global default")
+        } else {
+            None
+        };
+        if let Some(t) = tag {
+            ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, t, font, TEXT_FAINT);
+        }
+        return (resp.clicked(), None);
     }
-    let size = ui.painter().layout_no_wrap("set as default".into(), font.clone(), LINK).size();
-    let lr = egui::Rect::from_min_size(egui::pos2(at.x - size.x, at.y - size.y / 2.0), size);
-    let link = ui.interact(lr.expand(4.0), resp.id.with("set_default"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let col = if link.hovered() { Color32::WHITE } else { LINK };
-    ui.painter().text(at, egui::Align2::RIGHT_CENTER, "set as default", font, col);
-    if link.hovered() {
-        ui.painter().hline(lr.x_range(), lr.bottom(), Stroke::new(1.0, col));
+    // Links right to left.
+    let mut links: Vec<(&str, DefaultAction)> = Vec::new();
+    if mark.project {
+        links.push((LINK_CLEAR_PROJECT, DefaultAction::ClearProject));
+    } else if !effective || mark.project_has {
+        links.push((LINK_SET_PROJECT, DefaultAction::SetProject));
     }
-    (resp.clicked(), link.clicked())
+    if !mark.global {
+        links.push((LINK_SET_GLOBAL, DefaultAction::SetGlobal));
+    }
+    if links.is_empty() {
+        ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, "default", font, TEXT_FAINT);
+        return (resp.clicked(), None);
+    }
+    let mut action = None;
+    for (i, (text, act)) in links.iter().enumerate() {
+        if i > 0 {
+            let w = ui.painter().layout_no_wrap(LINK_SEP.into(), font.clone(), TEXT_FAINT).size().x;
+            ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, LINK_SEP, font.clone(), TEXT_FAINT);
+            x -= w;
+        }
+        let size = ui.painter().layout_no_wrap(text.to_string(), font.clone(), LINK).size();
+        let lr = egui::Rect::from_min_size(egui::pos2(x - size.x, y - size.y / 2.0), size);
+        let link = ui.interact(lr.expand(4.0), resp.id.with(("default_link", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let col = if link.hovered() { Color32::WHITE } else { LINK };
+        ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, *text, font.clone(), col);
+        if link.hovered() {
+            ui.painter().hline(lr.x_range(), lr.bottom(), Stroke::new(1.0, col));
+        }
+        if link.clicked() {
+            action = Some(*act);
+        }
+        x -= size.x;
+    }
+    (resp.clicked(), action)
 }
 
 /// A menu row; `submenu` draws a right arrow (pair it with `egui::containers::menu::SubMenu`).
@@ -238,7 +301,7 @@ fn menu_row(ui: &mut Ui, (icon, col): (Icon, Color32), label: &str, submenu: boo
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(300.0), 30.0), Sense::click());
     use egui::containers::menu::{MenuState, SubMenu};
     let open = submenu && MenuState::from_ui(ui, |s, _| s.open_item == Some(SubMenu::id_from_widget_id(resp.id)));
-    // contains_pointer: stays lit while the pointer is on the row's "set as default" link.
+    // contains_pointer: stays lit while the pointer is on the row's default links.
     let hot = resp.hovered() || open || (!submenu && resp.contains_pointer());
     if hot {
         ui.painter().rect_filled(r, 4.0, CARD_HI);
@@ -830,7 +893,7 @@ impl App {
         crate::hooks::watch(cc.egui_ctx.clone());
         if s.projects.is_empty() {
             let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
-            s.projects.push(Project { name: project_name(&home), path: home, collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new() });
+            s.projects.push(Project { name: project_name(&home), path: home, collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None });
         }
         images::cleanup_async(s.paste_keep_days, s.paste_limit_bytes());
         let logo = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon_64.png")).ok().map(|icon| {
@@ -1011,7 +1074,7 @@ impl App {
             if w[0] == "--add-project" {
                 let dir = PathBuf::from(&w[1]);
                 if !app.s.projects.iter().any(|p| p.path == dir) {
-                    app.s.projects.push(Project { name: project_name(&dir), path: dir.clone(), collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new() });
+                    app.s.projects.push(Project { name: project_name(&dir), path: dir.clone(), collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None });
                 }
                 app.s.selected_project = Some(dir);
             }
@@ -1671,7 +1734,7 @@ impl App {
     fn add_project(&mut self, ctx: &egui::Context) {
         if let Some(dir) = rfd::FileDialog::new().set_title("Add project folder").pick_folder() {
             if !self.s.projects.iter().any(|p| p.path == dir) {
-                self.s.projects.push(Project { name: project_name(&dir), path: dir.clone(), collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new() });
+                self.s.projects.push(Project { name: project_name(&dir), path: dir.clone(), collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None });
             }
             let _ = ctx;
             self.select_project(Some(dir));

@@ -31,7 +31,7 @@ impl App {
             let project = match self.s.projects.iter().find(|p| norm(&p.path) == key) {
                 Some(p) => p.path.clone(),
                 None => {
-                    self.s.projects.push(Project { name: project_name(&f.cwd), path: f.cwd.clone(), collapsed: true, in_tabs: false, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new() });
+                    self.s.projects.push(Project { name: project_name(&f.cwd), path: f.cwd.clone(), collapsed: true, in_tabs: false, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None });
                     f.cwd.clone()
                 }
             };
@@ -219,7 +219,7 @@ impl App {
         self.s.projects.retain(|x| x.path != p);
         if self.s.projects.is_empty() {
             let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
-            self.s.projects.push(Project { name: project_name(&home), path: home, collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new() });
+            self.s.projects.push(Project { name: project_name(&home), path: home, collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None });
         }
         if self.s.selected_project.as_deref() == Some(p) {
             self.select_project(None);
@@ -291,12 +291,12 @@ impl App {
         let project = self.current_project();
         ui.add_space(10.0);
         // New session split button: main part = the default row of the menu, ▼ = the full menu.
-        let (def, variant) = self.default_launch();
+        let (def, variant) = self.default_launch(&project);
         let (main, arrow) = widgets::split_button(ui, Some(agent_icon(&def).0), &launch::launch_label(&def, variant), ACCENT, 34.0);
-        if main.on_hover_text("The default session: hover a row in the ▼ menu and click \"set as default\" to change it.\nCtrl+N: new Claude session  (Ctrl+Shift+N: unrestricted)").clicked() {
+        if main.on_hover_text("The default session: hover a row in the ▼ menu to set it globally or for this project only.\nCtrl+N: new Claude session  (Ctrl+Shift+N: unrestricted)").clicked() {
             self.launch_default(&ctx, project.clone());
         }
-        // Closes on a click outside; the launch rows close it themselves, "set as default" keeps it open.
+        // Closes on a click outside; the launch rows close it themselves, the default links keep it open.
         let mut popup = egui::Popup::menu(&arrow).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         if std::mem::take(&mut self.open_new_menu) {
             popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
