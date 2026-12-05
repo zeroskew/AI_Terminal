@@ -224,33 +224,41 @@ struct DefaultMark {
     project_has: bool,
 }
 
-/// What a launch row's default links asked for.
+/// What a launch row's links asked for.
 #[derive(Clone, Copy, PartialEq)]
 enum DefaultAction {
     SetGlobal,
     SetProject,
     ClearProject,
+    /// Shell rows: open the shell elevated in its own window.
+    RunAsAdmin,
 }
 
 /// The link texts of `menu_item_default` (also used to size the menu).
 const LINK_SET_GLOBAL: &str = "Set As Global Default";
 const LINK_SET_PROJECT: &str = "Set For This Project Only";
 const LINK_CLEAR_PROJECT: &str = "Use Global Default";
+const LINK_RUN_AS_ADMIN: &str = "Run As Admin";
 const LINK_SEP: &str = "  |  ";
 
 /// A launch row that can be the default (what the New-session button runs). At its right:
 /// "default" / "project default" / "global default" tags, and while hovered the links
 /// "Set As Global Default | Set For This Project Only" (or "Use Global Default" on the
-/// project's own default). Returns (row clicked, link clicked).
-fn menu_item_default(ui: &mut Ui, icon: (Icon, Color32), label: &str, mark: DefaultMark) -> (bool, Option<DefaultAction>) {
+/// project's own default). With `admin`, a "Run As Admin" link always shows left of those.
+/// Returns (row clicked, link clicked).
+fn menu_item_default(ui: &mut Ui, icon: (Icon, Color32), label: &str, mark: DefaultMark, admin: bool) -> (bool, Option<DefaultAction>) {
     let resp = menu_row(ui, icon, label, false);
     let r = resp.rect;
     let font = egui::FontId::proportional(12.5);
     let mut x = r.right() - 12.0;
     let y = r.center().y;
     let effective = mark.project || (mark.global && !mark.project_has);
-    if !resp.contains_pointer() {
-        let tag = if mark.project {
+    let hovered = resp.contains_pointer();
+    // Right to left: a plain tag and/or links.
+    let mut tag: Option<&str> = None;
+    let mut links: Vec<(&str, DefaultAction)> = Vec::new();
+    if !hovered {
+        tag = if mark.project {
             Some("project default")
         } else if effective {
             Some("default")
@@ -259,35 +267,37 @@ fn menu_item_default(ui: &mut Ui, icon: (Icon, Color32), label: &str, mark: Defa
         } else {
             None
         };
-        if let Some(t) = tag {
-            ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, t, font, TEXT_FAINT);
+    } else {
+        if mark.project {
+            links.push((LINK_CLEAR_PROJECT, DefaultAction::ClearProject));
+        } else if !effective || mark.project_has {
+            links.push((LINK_SET_PROJECT, DefaultAction::SetProject));
         }
-        return (resp.clicked(), None);
+        if !mark.global {
+            links.push((LINK_SET_GLOBAL, DefaultAction::SetGlobal));
+        }
+        if links.is_empty() {
+            tag = Some("default");
+        }
     }
-    // Links right to left.
-    let mut links: Vec<(&str, DefaultAction)> = Vec::new();
-    if mark.project {
-        links.push((LINK_CLEAR_PROJECT, DefaultAction::ClearProject));
-    } else if !effective || mark.project_has {
-        links.push((LINK_SET_PROJECT, DefaultAction::SetProject));
+    if let Some(t) = tag {
+        let w = ui.painter().layout_no_wrap(t.into(), font.clone(), TEXT_FAINT).size().x;
+        ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, t, font.clone(), TEXT_FAINT);
+        x -= w;
     }
-    if !mark.global {
-        links.push((LINK_SET_GLOBAL, DefaultAction::SetGlobal));
-    }
-    if links.is_empty() {
-        ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, "default", font, TEXT_FAINT);
-        return (resp.clicked(), None);
+    if admin {
+        links.push((LINK_RUN_AS_ADMIN, DefaultAction::RunAsAdmin));
     }
     let mut action = None;
     for (i, (text, act)) in links.iter().enumerate() {
-        if i > 0 {
+        if i > 0 || tag.is_some() {
             let w = ui.painter().layout_no_wrap(LINK_SEP.into(), font.clone(), TEXT_FAINT).size().x;
             ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, LINK_SEP, font.clone(), TEXT_FAINT);
             x -= w;
         }
         let size = ui.painter().layout_no_wrap(text.to_string(), font.clone(), LINK).size();
         let lr = egui::Rect::from_min_size(egui::pos2(x - size.x, y - size.y / 2.0), size);
-        let link = ui.interact(lr.expand(4.0), resp.id.with(("default_link", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let link = ui.interact(lr.expand(4.0), resp.id.with(("default_link", *text)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let col = if link.hovered() { Color32::WHITE } else { LINK };
         ui.painter().text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, *text, font.clone(), col);
         if link.hovered() {
@@ -298,7 +308,7 @@ fn menu_item_default(ui: &mut Ui, icon: (Icon, Color32), label: &str, mark: Defa
         }
         x -= size.x;
     }
-    (resp.clicked(), action)
+    (resp.clicked() && action.is_none(), action)
 }
 
 /// A menu row; `submenu` draws a right arrow (pair it with `egui::containers::menu::SubMenu`).

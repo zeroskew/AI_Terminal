@@ -64,7 +64,11 @@ impl App {
             let w = |t: &str, size: f32| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(size), TEXT).size().x;
             let longest = self.profiles.iter().map(|p| w(&launch_label(p, if p.is_agent() { VARIANT_SETTINGS } else { "" }), 14.0)).fold(0.0, f32::max);
             let links = w(LINK_SET_GLOBAL, 12.5) + w(LINK_SEP, 12.5) + w(LINK_SET_PROJECT, 12.5);
-            ui.set_min_width((36.0 + longest + 24.0 + links + 12.0).max(330.0));
+            let agents = 36.0 + longest + 24.0 + links + 12.0;
+            // Shell rows also carry "Run As Admin".
+            let shells = self.profiles.iter().filter(|p| !p.is_agent()).map(|p| w(&launch_label(p, ""), 14.0)).fold(0.0, f32::max);
+            let shells = 36.0 + shells + 24.0 + links + 2.0 * w(LINK_SEP, 12.5) + w(LINK_RUN_AS_ADMIN, 12.5) + 12.0;
+            ui.set_min_width(agents.max(shells).max(330.0));
         }
         // Pick up agent CLIs installed (or removed) while the app runs; a handful of file checks.
         if self.profiles_at.elapsed() > std::time::Duration::from_secs(3) {
@@ -82,6 +86,7 @@ impl App {
         let loading = self.catalog_loading();
         let mut refresh = false;
         let mut set_default: Option<(DefaultAction, String, &str)> = None; // (action, profile name, variant)
+        let mut as_admin: Option<Profile> = None;
         // The global default as the menu shows it (variant normalised like `default_launch`).
         let global = {
             let p = self.default_profile();
@@ -100,9 +105,11 @@ impl App {
                 project: proj_def.as_ref().is_some_and(|(n, v)| *n == p.name && v == variant),
                 project_has: proj_def.is_some(),
             };
-            let (clicked, action) = menu_item_default(ui, agent_icon(p), &launch_label(p, variant), mark);
-            if let Some(a) = action {
-                set_default = Some((a, p.name.clone(), variant));
+            let (clicked, action) = menu_item_default(ui, agent_icon(p), &launch_label(p, variant), mark, !p.is_agent());
+            match action {
+                Some(DefaultAction::RunAsAdmin) => as_admin = Some(p.clone()),
+                Some(a) => set_default = Some((a, p.name.clone(), variant)),
+                None => {}
             }
             clicked
         };
@@ -160,7 +167,13 @@ impl App {
                         pr.default_launch = (action == DefaultAction::SetProject).then(|| (name, variant.to_string()));
                     }
                 }
+                DefaultAction::RunAsAdmin => {}
             }
+        }
+        if let Some(p) = as_admin {
+            ui.close();
+            self.run_shell_as_admin(&p, project);
+            return;
         }
         // Agent CLIs that weren't found: install them from here.
         // Agent CLIs that weren't found: install them from here (same table and action as
@@ -250,6 +263,25 @@ impl App {
                 None => self.open_launch_dialog(project.to_path_buf(), p, None),
             }
         }
+    }
+
+    /// Opens a shell elevated (UAC prompt) in its own window, starting in `project`. Windows
+    /// won't host an elevated process in our (unelevated) terminal, so it isn't a session.
+    fn run_shell_as_admin(&self, p: &Profile, project: &Path) {
+        let dir = project.display().to_string();
+        let is_cmd = p.program.to_lowercase().trim_end_matches(".exe").ends_with("cmd");
+        // The elevated process may not keep the working directory, so the shell changes to it.
+        let params = if is_cmd {
+            format!("/k cd /d \"{dir}\"")
+        } else {
+            format!("-NoExit -Command \"Set-Location -LiteralPath '{}'\"", dir.replace('\'', "''"))
+        };
+        let (program, project) = (p.program.clone(), project.to_path_buf());
+        // Off the UI thread: ShellExecute waits for the UAC prompt. Failing is almost always
+        // the user cancelling it, so there's nothing to report.
+        std::thread::spawn(move || {
+            let _ = crate::winsys::run_elevated(&program, &params, &project);
+        });
     }
 
     /// Re-reads the model lists from the CLIs (`claude --help`, `codex debug models`) in the

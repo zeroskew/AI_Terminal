@@ -52,7 +52,7 @@ installs it over the exe you started (Options > General > Updates).
     Antigravity, `--yolo` for Qwen and Kimi; not OpenCode) and with settings (a
     typed `--model`; OpenCode takes `provider/model`, e.g. `deepseek/deepseek-chat`). These run as
     plain terminal sessions: no resume, transcript names or cost, and they aren't kept after a restart;
-  - **New Shell (pwsh / powershell / cmd)**.
+  - **New Shell (pwsh / powershell / cmd)**, each with a **Run As Admin** link that opens the shell elevated (UAC prompt) in its own window, in the project folder.
 
   Each Claude / Codex session is linked to its conversation (the transcript in
   `~/.claude/projects` or `~/.codex/sessions`) and named from it (Claude's title, else the first
