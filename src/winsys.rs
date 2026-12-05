@@ -329,14 +329,15 @@ mod imp {
         }
     }
 
-    /// Starts `program` elevated (UAC prompt) in its own console window. Blocks until the
-    /// prompt is answered, so call it off the UI thread. Err when refused or cancelled.
-    pub fn run_elevated(program: &str, params: &str, dir: &std::path::Path) -> Result<(), String> {
+    /// Starts `program` in its own console window, elevated (UAC prompt) with `admin`. Blocks
+    /// until the prompt is answered, so call it off the UI thread. Err when refused or cancelled.
+    pub fn shell_execute(program: &str, params: &str, dir: &std::path::Path, admin: bool) -> Result<(), String> {
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let (file, params, dir) = (wide(program), wide(params), wide(&dir.display().to_string()));
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let r = ShellExecuteW(None, w!("runas"), PCWSTR(file.as_ptr()), PCWSTR(params.as_ptr()), PCWSTR(dir.as_ptr()), SW_SHOWNORMAL);
+            let verb = if admin { w!("runas") } else { w!("open") };
+            let r = ShellExecuteW(None, verb, PCWSTR(file.as_ptr()), PCWSTR(params.as_ptr()), PCWSTR(dir.as_ptr()), SW_SHOWNORMAL);
             if r.0 as isize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error().to_string()) }
         }
     }

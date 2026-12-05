@@ -647,7 +647,28 @@ impl App {
         });
 
         Self::opt_heading(ui, "LINKS");
-        ui.label(RichText::new("Hold Ctrl over a URL or a file path (with :line) in the terminal and click to open it.").size(12.5).color(TEXT_DIM));
+        ui.label(RichText::new("Hold Ctrl over a URL, a file path (with :line) or a `! command` line in the terminal and click to open / run it.").size(12.5).color(TEXT_DIM));
+        ui.horizontal(|ui| {
+            ui.label("Run `! command` links in");
+            let opts = [
+                (COMMAND_TARGET_SESSION, "A new shell session"),
+                (COMMAND_TARGET_EXTERNAL, "An external shell window"),
+                (COMMAND_TARGET_CURRENT, "The session they're shown in"),
+            ];
+            let cur = opts.iter().find(|o| o.0 == self.s.command_link_target).map_or(opts[0].1, |o| o.1);
+            ui.add_enabled_ui(!self.s.command_link_admin, |ui| {
+                egui::ComboBox::from_id_salt("command_link_target").selected_text(cur).width(260.0).show_ui(ui, |ui| {
+                    for (k, label) in opts {
+                        ui.selectable_value(&mut self.s.command_link_target, k.to_string(), label);
+                    }
+                });
+            });
+        });
+        ui.checkbox(&mut self.s.command_link_admin, "Run them as admin (always an external window, after a UAC prompt)")
+            .on_hover_text("Windows can't run an elevated process inside the app's terminal, so admin commands open in their own window.");
+        if self.s.command_link_target == COMMAND_TARGET_CURRENT && !self.s.command_link_admin {
+            ui.label(RichText::new("Claude Code and Codex run it as !command (the output joins the conversation); a shell session just runs it. Other agents get a new shell session.").size(12.0).color(TEXT_FAINT));
+        }
         ui.checkbox(&mut self.s.show_github_button, "GitHub button in the session header (when the project's git remote is on GitHub)");
         ui.horizontal(|ui| {
             ui.label("Open files with");

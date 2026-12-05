@@ -172,7 +172,7 @@ impl App {
         }
         if let Some(p) = as_admin {
             ui.close();
-            self.run_shell_as_admin(&p, project);
+            self.open_external_shell(&p, project, None, true);
             return;
         }
         // Agent CLIs that weren't found: install them from here.
@@ -265,22 +265,32 @@ impl App {
         }
     }
 
-    /// Opens a shell elevated (UAC prompt) in its own window, starting in `project`. Windows
-    /// won't host an elevated process in our (unelevated) terminal, so it isn't a session.
-    fn run_shell_as_admin(&self, p: &Profile, project: &Path) {
+    /// Opens a shell in its own window (elevated with `admin`: UAC prompt), starting in
+    /// `project` and running `cmd` if given. Windows won't host an elevated process in our
+    /// (unelevated) terminal, so it isn't a session.
+    pub(super) fn open_external_shell(&self, p: &Profile, project: &Path, cmd: Option<&str>, admin: bool) {
         let dir = project.display().to_string();
         let is_cmd = p.program.to_lowercase().trim_end_matches(".exe").ends_with("cmd");
-        // The elevated process may not keep the working directory, so the shell changes to it.
+        // An elevated process may not keep the working directory, so the shell changes to it.
         let params = if is_cmd {
-            format!("/k cd /d \"{dir}\"")
+            match cmd {
+                Some(c) => format!("/k cd /d \"{dir}\" && {c}"),
+                None => format!("/k cd /d \"{dir}\""),
+            }
         } else {
-            format!("-NoExit -Command \"Set-Location -LiteralPath '{}'\"", dir.replace('\'', "''"))
+            let mut script = format!("Set-Location -LiteralPath '{}'", dir.replace('\'', "''"));
+            if let Some(c) = cmd {
+                script.push('\n');
+                script.push_str(c);
+            }
+            // Encoded: no quoting issues whatever the command contains.
+            format!("-NoExit -EncodedCommand {}", crate::agent_install::encode_ps(&script))
         };
         let (program, project) = (p.program.clone(), project.to_path_buf());
         // Off the UI thread: ShellExecute waits for the UAC prompt. Failing is almost always
         // the user cancelling it, so there's nothing to report.
         std::thread::spawn(move || {
-            let _ = crate::winsys::run_elevated(&program, &params, &project);
+            let _ = crate::winsys::shell_execute(&program, &params, &project, admin);
         });
     }
 

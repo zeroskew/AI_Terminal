@@ -1,5 +1,6 @@
 //! Clickable links in terminal text (Ctrl+click): URLs, and file paths with an optional
-//! `:line[:col]` (absolute, or relative to the session's folder), opened in the browser / editor.
+//! `:line[:col]` (absolute, or relative to the session's folder), opened in the browser / editor,
+//! and `! command` lines (Claude Code's "type `! cmd`" suggestions), run in a new shell.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -8,6 +9,8 @@ use std::sync::OnceLock;
 pub enum Link {
     Url(String),
     File { path: String, line: Option<u32>, col: Option<u32> },
+    /// A shell command, from a line that is `! command` (or a `` `! command` `` span).
+    Command(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,10 +31,24 @@ fn re() -> &'static regex::Regex {
     })
 }
 
-/// URLs and file-like paths in `text`.
+/// `! command`: a whole line (after indentation), or in backticks anywhere.
+fn command_re() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"^\s*!\s+(?P<line>\S.*?)\s*$|`!\s*(?P<tick>[^`\s][^`]*?)\s*`").unwrap())
+}
+
+/// URLs, file-like paths and `! command`s in `text` (a URL or path inside a command is part of
+/// the command).
 pub fn find(text: &str) -> Vec<Found> {
     let mut out = Vec::new();
-    for c in re().captures_iter(text) {
+    for c in command_re().captures_iter(text) {
+        if let Some(m) = c.name("line").or_else(|| c.name("tick")) {
+            out.push(Found { start: m.start(), end: m.end(), link: Link::Command(m.as_str().to_string()) });
+        }
+    }
+    let commands: Vec<(usize, usize)> = out.iter().map(|f| (f.start, f.end)).collect();
+    let in_command = |a: usize| commands.iter().any(|&(s, e)| a >= s && a < e);
+    for c in re().captures_iter(text).filter(|c| !in_command(c.get(0).unwrap().start())) {
         if let Some(m) = c.name("url") {
             // Trailing punctuation belongs to the sentence, not the URL.
             let mut u = m.as_str();
@@ -195,5 +212,15 @@ mod tests {
         let t = r"(lib/mod.rs:9)";
         let g = find(t);
         assert_eq!(&t[g[0].start..g[0].end], "lib/mod.rs:9");
+    }
+
+    #[test]
+    fn commands() {
+        let f = find("  ! cargo run --release   ");
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].link, Link::Command("cargo run --release".into()));
+        assert_eq!(find("type `! git log src/main.rs` here")[0].link, Link::Command("git log src/main.rs".into()));
+        assert!(find("Done! it works").is_empty());
+        assert!(find("!important").is_empty());
     }
 }

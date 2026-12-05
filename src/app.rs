@@ -224,6 +224,11 @@ struct DefaultMark {
     project_has: bool,
 }
 
+/// `Settings::command_link_target` values.
+const COMMAND_TARGET_SESSION: &str = "session";
+const COMMAND_TARGET_EXTERNAL: &str = "external";
+const COMMAND_TARGET_CURRENT: &str = "current";
+
 /// What a launch row's links asked for.
 #[derive(Clone, Copy, PartialEq)]
 enum DefaultAction {
@@ -418,6 +423,11 @@ pub struct Settings {
     pub editor: String,
     /// For "custom": a command using {file}, {line}, {col}.
     pub editor_custom: String,
+    /// Ctrl+click on a `! command` runs it in: "session" (a new shell session), "external" (a
+    /// shell window outside the app) or "current" (typed into the session it's shown in).
+    pub command_link_target: String,
+    /// External windows for `! command` links open elevated (UAC prompt).
+    pub command_link_admin: bool,
     pub snippets: Vec<Snippet>,
     /// Height of the sidebar's Favourites panel (drag its top edge).
     pub favorites_h: f32,
@@ -530,6 +540,8 @@ impl Default for Settings {
             keybindings: Default::default(),
             editor: "auto".into(),
             editor_custom: String::new(),
+            command_link_target: COMMAND_TARGET_SESSION.into(),
+            command_link_admin: false,
             show_cost: true,
             favorites_h: 160.0,
             pinned_snippets: Vec::new(),
@@ -1359,6 +1371,50 @@ impl App {
         }
     }
 
+    /// A `! command` link, run where Options > General > Links says: a new shell session
+    /// (pwsh / powershell, else the first shell) in the active session's project, an external
+    /// shell window (optionally elevated), or typed into the active session itself.
+    fn run_command_link(&mut self, ctx: &egui::Context, cmd: &str) {
+        let Some((id, project, kind)) = self.active_tab().map(|t| (t.sess.id, t.project.clone(), t.sess.profile.kind)) else { return };
+        let target = if self.s.command_link_admin { COMMAND_TARGET_EXTERNAL } else { self.s.command_link_target.as_str() };
+        // Claude Code and Codex run `!command` themselves; a shell just takes the command.
+        let prefix = match kind {
+            agents::Kind::Shell => Some(""),
+            agents::Kind::Claude | agents::Kind::Codex => Some("!"),
+            _ => None,
+        };
+        if target == COMMAND_TARGET_CURRENT {
+            if let Some(prefix) = prefix {
+                if prefix.is_empty() {
+                    self.send_command_to(id, cmd);
+                } else {
+                    // "!" first, alone, so the prompt switches to shell mode before the command.
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.sess.id == id) {
+                        t.sess.write(prefix.as_bytes().to_vec());
+                    }
+                    self.cmd_due.push((id, std::time::Instant::now() + Duration::from_millis(150), cmd.to_string()));
+                }
+                return;
+            }
+            // Other agents have no shell escape: a new session instead.
+        }
+        let Some(shell) = self.profiles.iter().find(|p| !p.is_agent()).cloned() else {
+            return self.toast("No shell found".into(), RED, ctx);
+        };
+        if target == COMMAND_TARGET_EXTERNAL {
+            self.open_external_shell(&shell, &project, Some(cmd), self.s.command_link_admin);
+            return;
+        }
+        let before = self.tabs.len();
+        self.spawn_opts(ctx, project, shell, String::new(), LaunchOpts::default());
+        if self.tabs.len() > before {
+            // The console buffers it until the shell reads its first line.
+            if let Some(t) = self.tabs.last_mut() {
+                t.sess.write_str(&format!("{cmd}\r"));
+            }
+        }
+    }
+
     fn toast(&mut self, msg: String, col: Color32, ctx: &egui::Context) {
         self.toast = Some((msg, col, ctx.input(|i| i.time) + 4.0));
     }
@@ -1983,6 +2039,7 @@ impl eframe::App for App {
                             None => self.toast(format!("{path} not found"), RED, &ctx),
                         }
                     }
+                    crate::links::Link::Command(cmd) => self.run_command_link(&ctx, &cmd),
                 },
                 Action::View(p) => {
                     let list = self.active_tab().map(|t| t.sess.pasted_images.clone()).unwrap_or_default();

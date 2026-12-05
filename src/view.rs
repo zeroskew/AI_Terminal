@@ -569,10 +569,11 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 let hr = ui.interact(rect, id.with(("ref", rr, a)), Sense::click());
                 if hr.hovered() && !st.selecting {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    hover_preview(ui, cache, &path, &label, "Click to open");
+                    hover_preview(ui, cache, &path, &label, "Click to open · Ctrl+click to open in the editor");
                 }
                 if hr.clicked() {
-                    actions.push(Action::View(path.clone()));
+                    // Ctrl+click: the editor, like any other file link.
+                    actions.push(if mods.ctrl { Action::OpenLink(crate::links::Link::File { path: path.display().to_string(), line: None, col: None }) } else { Action::View(path.clone()) });
                 }
             }
             refs.push((r0, cell_rect(r0, c0, 1), path, label));
@@ -618,7 +619,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                     continue;
                 }
                 let ok = match &f.link {
-                    crate::links::Link::Url(_) => true,
+                    crate::links::Link::Url(_) | crate::links::Link::Command(_) => true,
                     crate::links::Link::File { path, .. } => crate::links::resolve(path, &s.cwd).is_some(),
                 };
                 if !ok {
@@ -635,6 +636,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                     crate::links::Link::Url(u) => format!("Ctrl+click to open {u}"),
                     crate::links::Link::File { line: Some(l), .. } => format!("Ctrl+click to open in the editor at line {l}"),
                     crate::links::Link::File { .. } => "Ctrl+click to open".to_string(),
+                    crate::links::Link::Command(c) => format!("Ctrl+click to run: {c}"),
                 };
                 egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("link_tip"), egui::PopupAnchor::Pointer).show(|ui| {
                     ui.label(tip);
