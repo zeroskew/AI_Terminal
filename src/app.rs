@@ -419,11 +419,11 @@ pub struct Settings {
     pub memory_threshold_gb: f32,
     /// Shortcut overrides: command id → "Ctrl+Shift+N" ("" = unbound). See keys.rs.
     pub keybindings: std::collections::HashMap<String, String>,
-    /// Ctrl+click on a file path opens it with: auto / vscode / rider / default / custom.
+    /// A click on a file path opens it with: auto / vscode / rider / default / custom.
     pub editor: String,
     /// For "custom": a command using {file}, {line}, {col}.
     pub editor_custom: String,
-    /// Ctrl+click on a `! command` runs it in: "session" (a new shell session), "external" (a
+    /// A click on a `! command` runs it in: "session" (a new shell session), "external" (a
     /// shell window outside the app) or "current" (typed into the session it's shown in).
     pub command_link_target: String,
     /// External windows for `! command` links open elevated (UAC prompt).

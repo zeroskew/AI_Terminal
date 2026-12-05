@@ -1,4 +1,4 @@
-//! Clickable links in terminal text (Ctrl+click): URLs, and file paths with an optional
+//! Clickable links in terminal text (click): URLs, and file paths with an optional
 //! `:line[:col]` (absolute, or relative to the session's folder), opened in the browser / editor,
 //! and `! command` lines (Claude Code's "type `! cmd`" suggestions), run in a new shell.
 
@@ -26,6 +26,8 @@ fn re() -> &'static regex::Regex {
         regex::Regex::new(concat!(
             r#"(?P<url>https?://[^\s"'<>`\[\]{}|\\^]+)"#,
             r#"|(?P<file>(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\w.-]+[\\/])(?:[\w.@+-]*[\\/])*[\w.@+-]*\.[A-Za-z0-9]{1,8})(?:[:(](?P<line>\d+)(?:[:,](?P<col>\d+))?\)?)?"#,
+            // A bare domain with a common ending (not .app / .rs / ...: code like self.app).
+            r#"|(?P<domain>\b(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+(?:com|org|net|io|dev|ai|co|gov|edu|info|xyz|me|tv|us|uk|ru|de|fr|jp|cn|ca|au)\b(?:/[^\s"'<>`\[\]{}|\\^]*)?)"#,
         ))
         .unwrap()
     })
@@ -49,7 +51,17 @@ pub fn find(text: &str) -> Vec<Found> {
     let commands: Vec<(usize, usize)> = out.iter().map(|f| (f.start, f.end)).collect();
     let in_command = |a: usize| commands.iter().any(|&(s, e)| a >= s && a < e);
     for c in re().captures_iter(text).filter(|c| !in_command(c.get(0).unwrap().start())) {
-        if let Some(m) = c.name("url") {
+        if let Some(m) = c.name("url").or_else(|| c.name("domain")) {
+            let bare = c.name("domain").is_some();
+            if bare {
+                // Not an e-mail address, part of a path / longer name, or a file like x.com.rs.
+                let before = text[..m.start()].chars().last();
+                let after = text[m.end()..].chars().next();
+                let next_word = after == Some('.') && text[m.end() + 1..].starts_with(|ch: char| ch.is_alphanumeric());
+                if before.is_some_and(|ch| "@.\\/:-_".contains(ch) || ch.is_alphanumeric()) || after.is_some_and(|ch| "@\\_".contains(ch) || ch.is_alphanumeric()) || next_word {
+                    continue;
+                }
+            }
             // Trailing punctuation belongs to the sentence, not the URL.
             let mut u = m.as_str();
             while let Some(last) = u.chars().last() {
@@ -60,7 +72,8 @@ pub fn find(text: &str) -> Vec<Found> {
                     break;
                 }
             }
-            out.push(Found { start: m.start(), end: m.start() + u.len(), link: Link::Url(u.to_string()) });
+            let url = if bare { format!("https://{u}") } else { u.to_string() };
+            out.push(Found { start: m.start(), end: m.start() + u.len(), link: Link::Url(url) });
         } else if let Some(m) = c.name("file") {
             let whole = c.get(0).unwrap();
             let path = m.as_str().trim().to_string();
@@ -212,6 +225,17 @@ mod tests {
         let t = r"(lib/mod.rs:9)";
         let g = find(t);
         assert_eq!(&t[g[0].start..g[0].end], "lib/mod.rs:9");
+    }
+
+    #[test]
+    fn bare_domains() {
+        let t = "so tcpxp.com should open, see example.org/a/b. Mail me@x.com";
+        let f = find(t);
+        let urls: Vec<&Link> = f.iter().map(|f| &f.link).collect();
+        assert_eq!(urls, [&Link::Url("https://tcpxp.com".into()), &Link::Url("https://example.org/a/b".into())]);
+        assert_eq!(&t[f[0].start..f[0].end], "tcpxp.com");
+        assert!(find(r"self.app.run(); main.rs; x.com.rs; std.io_err").is_empty());
+        assert_eq!(find("https://a.com/x").len(), 1);
     }
 
     #[test]

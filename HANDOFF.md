@@ -107,7 +107,7 @@ build.cmd run --example mkicon   regenerate the icon (tools\mkicon.rs → assets
 
 - **Hover on `[Image #N]`:** the simulated-mouse test didn't show the tooltip (path hover did). Unconfirmed; ask the user what they hovered if they report it.
 - **Untested:**
-  - Ctrl+click links and the editor launch commands (`code -g`, `rider --line`)
+  - Clickable links and the editor launch commands (`code -g`, `rider --line`)
   - drag-reorder of tabs and pinned sessions
   - snippet palette insertion
   - plugin install / uninstall / marketplace add and remove (these change the user's real setup; do them only on request)

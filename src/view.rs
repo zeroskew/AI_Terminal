@@ -24,7 +24,7 @@ pub enum Action {
     /// Open the image viewer.
     View(PathBuf),
     Copy(String),
-    /// Ctrl+click on a URL or file path.
+    /// A click on a URL, file path or `! command`.
     OpenLink(crate::links::Link),
 }
 
@@ -521,29 +521,21 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
 
     // ---- Image references ------------------------------------------------------------------
     let mut refs: Vec<(usize, Rect, PathBuf, String)> = Vec::new(); // (first row, span rect, path, label)
+    let joins = row_joins(&grid, &wrapped, cols);
     let mut r = 0;
     while r < rows {
-        // Join soft-wrapped rows into one logical line; remember where each byte came from.
-        let mut text = String::new();
-        let mut at: Vec<(usize, usize)> = Vec::new();
-        loop {
-            for (c, cell) in grid[r].iter().enumerate() {
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    continue;
+        // One logical line (wrapped rows joined); `at` says where each byte came from.
+        let (text, at, last) = logical_line(&grid, &joins, r);
+        r = last + 1;
+        // Web links (also bare domains): always a light underline (a click opens them, see Links below).
+        if text.contains('.') {
+            for f in crate::links::find(&text).into_iter().filter(|f| matches!(f.link, crate::links::Link::Url(_))) {
+                for (rr, a, b) in span_rows(&at, f.start, f.end) {
+                    let rect = cell_rect(rr, a, b - a + 1);
+                    painter.line_segment([Pos2::new(rect.left(), rect.bottom() - 1.0), Pos2::new(rect.right(), rect.bottom() - 1.0)], Stroke::new(1.0, LINK.gamma_multiply(0.6)));
                 }
-                let ch_ = if cell.c == '\0' { ' ' } else { cell.c };
-                for _ in 0..ch_.len_utf8() {
-                    at.push((r, c));
-                }
-                text.push(ch_);
-            }
-            if wrapped[r] && r + 1 < rows {
-                r += 1;
-            } else {
-                break;
             }
         }
-        r += 1;
         if !text.contains(".") && !text.contains("[Image") {
             continue;
         }
@@ -558,12 +550,10 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
             if !cache.exists(&path) {
                 continue;
             }
-            let (r0, c0) = at[f.start];
-            let (r1, c1) = at[(f.end - 1).min(at.len() - 1)];
+            let spans = span_rows(&at, f.start, f.end);
+            let Some(&(r0, c0, _)) = spans.first() else { continue };
             // Underline the span (it may wrap over several rows).
-            for rr in r0..=r1 {
-                let a = if rr == r0 { c0 } else { 0 };
-                let b = if rr == r1 { c1 } else { cols - 1 };
+            for &(rr, a, b) in &spans {
                 let rect = cell_rect(rr, a, b - a + 1);
                 painter.line_segment([Pos2::new(rect.left(), rect.bottom() - 1.0), Pos2::new(rect.right(), rect.bottom() - 1.0)], Stroke::new(1.0, LINK.gamma_multiply(0.8)));
                 let hr = ui.interact(rect, id.with(("ref", rr, a)), Sense::click());
@@ -580,42 +570,23 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
         }
     }
 
-    // Links: with Ctrl held, the URL / file path under the mouse is underlined; Ctrl+click opens
-    // it. Only the line under the mouse is examined.
-    if mods.ctrl {
+    // Links: over a URL / file path / `! command` the pointer turns into a hand, the link is
+    // underlined with a "Click to open" tip, and a click opens it. Only the line under the mouse
+    // is examined.
+    if !st.selecting {
         if let Some(pos) = resp.hover_pos() {
             // Displayed cell (the grid below is the drawn one, after color-tag collapsing).
             let pr = (((pos.y - origin.y) / ch).max(0.0).floor() as usize).min(rows - 1);
             let pc = ((((pos.x - origin.x) / cw).max(0.0)).floor() as usize).min(cols - 1);
-            // The logical line (soft-wrapped rows joined) around the pointer's row.
+            // The logical line (wrapped rows joined) around the pointer's row.
             let mut r0 = pr;
-            while r0 > 0 && wrapped[r0 - 1] {
+            while r0 > 0 && joins[r0 - 1].is_some() {
                 r0 -= 1;
             }
-            let mut text = String::new();
-            let mut at: Vec<(usize, usize)> = Vec::new();
-            let mut r = r0;
-            loop {
-                for (c, cell) in grid[r].iter().enumerate() {
-                    if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                        continue;
-                    }
-                    let ch_ = if cell.c == '\0' { ' ' } else { cell.c };
-                    for _ in 0..ch_.len_utf8() {
-                        at.push((r, c));
-                    }
-                    text.push(ch_);
-                }
-                if wrapped[r] && r + 1 < rows {
-                    r += 1;
-                } else {
-                    break;
-                }
-            }
+            let (text, at, _) = logical_line(&grid, &joins, r0);
             for f in crate::links::find(&text) {
-                let (Some(&(ra, ca)), Some(&(rb, cb))) = (at.get(f.start), at.get(f.end.saturating_sub(1))) else { continue };
-                let inside = (pr, pc) >= (ra, ca) && (pr, pc) <= (rb, cb);
-                if !inside {
+                let spans = span_rows(&at, f.start, f.end);
+                if !spans.iter().any(|&(rr, a, b)| rr == pr && (a..=b).contains(&pc)) {
                     continue;
                 }
                 let ok = match &f.link {
@@ -625,23 +596,21 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 if !ok {
                     continue;
                 }
-                for rr in ra..=rb {
-                    let a = if rr == ra { ca } else { 0 };
-                    let b = if rr == rb { cb } else { cols - 1 };
+                for &(rr, a, b) in &spans {
                     let rect = cell_rect(rr, a, b - a + 1);
                     painter.line_segment([Pos2::new(rect.left(), rect.bottom() - 1.0), Pos2::new(rect.right(), rect.bottom() - 1.0)], Stroke::new(1.5, LINK));
                 }
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 let tip = match &f.link {
-                    crate::links::Link::Url(u) => format!("Ctrl+click to open {u}"),
-                    crate::links::Link::File { line: Some(l), .. } => format!("Ctrl+click to open in the editor at line {l}"),
-                    crate::links::Link::File { .. } => "Ctrl+click to open".to_string(),
-                    crate::links::Link::Command(c) => format!("Ctrl+click to run: {c}"),
+                    crate::links::Link::Url(u) => format!("Click to open {u}"),
+                    crate::links::Link::File { line: Some(l), .. } => format!("Click to open in the editor at line {l}"),
+                    crate::links::Link::File { .. } => "Click to open".to_string(),
+                    crate::links::Link::Command(c) => format!("Click to run: {c}"),
                 };
                 egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("link_tip"), egui::PopupAnchor::Pointer).show(|ui| {
                     ui.label(tip);
                 });
-                if resp.clicked() {
+                if resp.clicked_by(PointerButton::Primary) {
                     actions.push(Action::OpenLink(f.link.clone()));
                 }
                 break;
@@ -1096,6 +1065,73 @@ fn decorate(p: &egui::Painter, cell: &SnapCell, rect: Rect) {
     }
 }
 
+/// Per row: whether the next row continues it, and how: (skip, hard) = leading columns of the
+/// next row to skip (its indentation), and whether this row's trailing blanks are dropped. A
+/// soft wrap always continues. So does a hard break
+/// that looks like an app (Claude Code) wrapping a long word itself: the row runs to within a
+/// few columns of the right edge, and the next row goes on after indentation.
+fn row_joins(grid: &[Vec<SnapCell>], wrapped: &[bool], cols: usize) -> Vec<Option<(usize, bool)>> {
+    let blank = |c: char| c == ' ' || c == '\0';
+    (0..grid.len())
+        .map(|r| {
+            if r + 1 >= grid.len() {
+                return None;
+            }
+            if wrapped[r] {
+                return Some((0, false));
+            }
+            let last = grid[r].iter().rposition(|c| !blank(c.c))?;
+            let next = &grid[r + 1];
+            let indent = next.iter().position(|c| !blank(c.c))?;
+            let (end, start) = (grid[r][last].c, next[indent].c);
+            (last + 4 >= cols && !is_box(end) && !is_box(start)).then_some((indent, true))
+        })
+        .collect()
+}
+
+/// The logical line starting at row `r0` (rows joined per `joins`), the cell each byte came from,
+/// and its last row. Joined rows lose their trailing blanks and the next row's indentation.
+fn logical_line(grid: &[Vec<SnapCell>], joins: &[Option<(usize, bool)>], r0: usize) -> (String, Vec<(usize, usize)>, usize) {
+    let mut text = String::new();
+    let mut at: Vec<(usize, usize)> = Vec::new();
+    let mut r = r0;
+    let mut skip = 0;
+    loop {
+        let hard = joins[r].is_some_and(|(_, h)| h);
+        let end = if hard { grid[r].iter().rposition(|c| c.c != ' ' && c.c != '\0').map_or(0, |i| i + 1) } else { grid[r].len() };
+        for (c, cell) in grid[r].iter().enumerate().take(end).skip(skip) {
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let ch_ = if cell.c == '\0' { ' ' } else { cell.c };
+            for _ in 0..ch_.len_utf8() {
+                at.push((r, c));
+            }
+            text.push(ch_);
+        }
+        match joins[r] {
+            Some((i, _)) => {
+                skip = i;
+                r += 1;
+            }
+            None => break,
+        }
+    }
+    (text, at, r)
+}
+
+/// The byte range `start..end` of a logical line as (row, first col, last col) per row.
+fn span_rows(at: &[(usize, usize)], start: usize, end: usize) -> Vec<(usize, usize, usize)> {
+    let mut out: Vec<(usize, usize, usize)> = Vec::new();
+    for &(r, c) in at.get(start..end.min(at.len())).unwrap_or(&[]) {
+        match out.last_mut() {
+            Some((lr, _, b)) if *lr == r => *b = (*b).max(c),
+            _ => out.push((r, c, c)),
+        }
+    }
+    out
+}
+
 fn is_box(c: char) -> bool {
     matches!(c, '\u{2500}'..='\u{259F}')
 }
@@ -1411,5 +1447,34 @@ mod color_tag_tests {
         assert!(row.iter().all(|c| c.selected));
         assert!(row[2..].iter().all(|c| c.bg == hl));
         assert_eq!(row[0].bg, bg);
+    }
+
+    fn rows(lines: &[&str], cols: usize) -> Vec<Vec<SnapCell>> {
+        lines
+            .iter()
+            .map(|l| {
+                let mut chars: Vec<char> = l.chars().collect();
+                chars.resize(cols, ' ');
+                chars.into_iter().map(|c| SnapCell { c, fg: Color32::WHITE, bg: Color32::BLACK, flags: Flags::empty(), selected: false, extra: None }).collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn joins_app_wrapped_rows() {
+        // Claude Code breaks a long path itself: the row runs to the edge, the next is indented.
+        let g = rows(&[r#"> see "C:\Temp\AI_Term"#, r#"  inal\p.png" ok"#, "", "short", "  next"], 22);
+        let joins = row_joins(&g, &[false; 5], 22);
+        assert_eq!(joins, [Some((2, true)), None, None, None, None]);
+        let (text, at, last) = logical_line(&g, &joins, 0);
+        assert_eq!(text.trim_end(), r#"> see "C:\Temp\AI_Terminal\p.png" ok"#);
+        assert_eq!(last, 1);
+        let start = text.find('"').unwrap();
+        let end = text.rfind('"').unwrap() + 1;
+        assert_eq!(span_rows(&at, start, end), [(0, 6, 21), (1, 2, 12)]);
+        // Soft wraps keep every column.
+        let joins = row_joins(&g, &[false, false, false, true, false], 22);
+        assert_eq!(joins[3], Some((0, false)));
+        assert_eq!(logical_line(&g, &joins, 3).0.len(), 44);
     }
 }
