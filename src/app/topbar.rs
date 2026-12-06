@@ -654,7 +654,7 @@ impl App {
                     room -= w + gap;
                     let resp = thumb(ui, &mut self.cache, &ctx, path, Vec2::new(w, STRIP_H));
                     if resp.hovered() {
-                        view::hover_preview(ui, &mut self.cache, path, &format!("Pasted image {} of {n}", i + 1), "Click to open");
+                        view::hover_preview(ui, &mut self.cache, path, &format!("Pasted image {} of {n}", i + 1), "Click to view the image");
                     }
                     if resp.clicked() {
                         open = Some(i);
@@ -683,7 +683,7 @@ impl App {
                                 for (i, path) in row {
                                     let resp = thumb(ui, &mut self.cache, &ctx, path, GALLERY_CELL).on_hover_cursor(egui::CursorIcon::PointingHand);
                                     let name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                                    if resp.on_hover_text(format!("Pasted image {} of {n}\n{name}\nClick to open", i + 1)).clicked() {
+                                    if resp.on_hover_text(format!("Pasted image {} of {n}\n{name}\nClick to view the image", i + 1)).clicked() {
                                         open = Some(*i);
                                         ui.close();
                                     }

@@ -96,6 +96,21 @@ pub fn resolve(path: &str, cwd: &Path) -> Option<PathBuf> {
     full.exists().then_some(full)
 }
 
+/// The command line that runs a script file (Ctrl+click on its link), or None when the file
+/// isn't a script. It works the same typed into PowerShell, cmd or bash.
+pub fn script_command(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let f = path.display();
+    Some(match ext.as_str() {
+        "ps1" => format!("powershell -ExecutionPolicy Bypass -File \"{f}\""),
+        "cmd" | "bat" => format!("cmd /c \"{f}\""),
+        "py" => format!("python \"{f}\""),
+        "vbs" | "js" => format!("cscript //nologo \"{f}\""),
+        "sh" => format!("bash \"{f}\""),
+        _ => return None,
+    })
+}
+
 fn on_path(exe: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
 }
@@ -129,7 +144,7 @@ pub fn open_file(path: &Path, line: Option<u32>, col: Option<u32>, editor: &str,
             std::process::Command::new("cmd.exe").arg("/c").raw_arg(cmd).creation_flags(CREATE_NO_WINDOW).spawn().map(|_| ()).map_err(|e| e.to_string())
         }
         // Opening a script through its file association would run it: use Notepad.
-        _ if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["cmd", "bat", "ps1", "py", "vbs", "js", "sh"].iter().any(|x| e.eq_ignore_ascii_case(x))) => {
+        _ if script_command(path).is_some() => {
             std::process::Command::new("notepad.exe").arg(&file).spawn().map(|_| ()).map_err(|e| e.to_string())
         }
         _ => std::process::Command::new("explorer.exe").arg(&file).spawn().map(|_| ()).map_err(|e| e.to_string()),

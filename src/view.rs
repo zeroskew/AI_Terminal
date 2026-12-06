@@ -559,7 +559,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 let hr = ui.interact(rect, id.with(("ref", rr, a)), Sense::click());
                 if hr.hovered() && !st.selecting {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    hover_preview(ui, cache, &path, &label, "Click to open · Ctrl+click to open in the editor");
+                    hover_preview(ui, cache, &path, &label, "Click to view the image · Ctrl+click to open it in the editor");
                 }
                 if hr.clicked() {
                     // Ctrl+click: the editor, like any other file link.
@@ -571,8 +571,8 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
     }
 
     // Links: over a URL / file path / `! command` the pointer turns into a hand, the link is
-    // underlined with a "Click to open" tip, and a click opens it. Only the line under the mouse
-    // is examined.
+    // underlined with a tip (shown at once), and a click opens it. A `! command` or a script
+    // file runs only on Ctrl+click, so a stray click can't run anything. Only the line under the mouse is examined.
     if !st.selecting {
         if let Some(pos) = resp.hover_pos() {
             // Displayed cell (the grid below is the drawn one, after color-tag collapsing).
@@ -589,9 +589,17 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 if !spans.iter().any(|&(rr, a, b)| rr == pr && (a..=b).contains(&pc)) {
                     continue;
                 }
+                // A script file also runs, on Ctrl+click (a plain click only opens it).
+                let mut run = None;
                 let ok = match &f.link {
                     crate::links::Link::Url(_) | crate::links::Link::Command(_) => true,
-                    crate::links::Link::File { path, .. } => crate::links::resolve(path, &s.cwd).is_some(),
+                    crate::links::Link::File { path, .. } => match crate::links::resolve(path, &s.cwd) {
+                        Some(full) => {
+                            run = crate::links::script_command(&full);
+                            true
+                        }
+                        None => false,
+                    },
                 };
                 if !ok {
                     continue;
@@ -602,16 +610,26 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 }
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 let tip = match &f.link {
-                    crate::links::Link::Url(u) => format!("Click to open {u}"),
-                    crate::links::Link::File { line: Some(l), .. } => format!("Click to open in the editor at line {l}"),
-                    crate::links::Link::File { .. } => "Click to open".to_string(),
-                    crate::links::Link::Command(c) => format!("Click to run: {c}"),
+                    crate::links::Link::Url(u) => format!("Click to open in the browser: {u}"),
+                    crate::links::Link::File { line, .. } => {
+                        let at = line.map(|l| format!(" at line {l}")).unwrap_or_default();
+                        match run {
+                            Some(_) => format!("Click to open in the editor{at} (does not run it)
+Ctrl+click to run it"),
+                            None => format!("Click to open in the editor{at}"),
+                        }
+                    }
+                    crate::links::Link::Command(c) => format!("Ctrl+click to run this command: {c}"),
                 };
                 egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("link_tip"), egui::PopupAnchor::Pointer).show(|ui| {
                     ui.label(tip);
                 });
-                if resp.clicked_by(PointerButton::Primary) {
-                    actions.push(Action::OpenLink(f.link.clone()));
+                let needs_ctrl = matches!(f.link, crate::links::Link::Command(_));
+                if resp.clicked_by(PointerButton::Primary) && (mods.ctrl || !needs_ctrl) {
+                    actions.push(Action::OpenLink(match run {
+                        Some(cmd) if mods.ctrl => crate::links::Link::Command(cmd),
+                        _ => f.link.clone(),
+                    }));
                 }
                 break;
             }
@@ -712,7 +730,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
             // No filename chip on the image (it hid the picture); the hover preview names the file.
             if hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                hover_preview(ui, cache, &p.path, &p.label, "Click to open");
+                hover_preview(ui, cache, &p.path, &p.label, "Click to view the image");
             }
             if hr.clicked() {
                 actions.push(Action::View(p.path.clone()));

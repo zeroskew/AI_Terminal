@@ -647,7 +647,7 @@ impl App {
         });
 
         Self::opt_heading(ui, "LINKS");
-        ui.label(RichText::new("Hold Ctrl over a URL, a file path (with :line) or a `! command` line in the terminal and click to open / run it.").size(12.5).color(TEXT_DIM));
+        ui.label(RichText::new("Click a URL or a file path (with :line) in the terminal to open it. A `! command` line, or a script file (.ps1, .bat, .cmd, .py, .sh…), runs on Ctrl+click.").size(12.5).color(TEXT_DIM));
         ui.horizontal(|ui| {
             ui.label("Run `! command` links in");
             let opts = [
