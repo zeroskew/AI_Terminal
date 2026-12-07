@@ -49,7 +49,7 @@ static LAST_AUTO: Mutex<Option<Instant>> = Mutex::new(None);
 /// The exe this process was started from, recorded at start-up. There's no installer: each copy
 /// of AI Terminal updates only its own exe, wherever it was launched from.
 static LAUNCHED: OnceLock<PathBuf> = OnceLock::new();
-/// "Restart now" was picked: start the app again after updating.
+/// "Restart now" (or Options' Restart) was picked: start the app again (after updating, if one is ready).
 pub static RELAUNCH: AtomicBool = AtomicBool::new(false);
 
 pub fn status() -> Status {
@@ -220,7 +220,13 @@ fn run_check(ctx: &egui::Context) -> Result<Status, String> {
 
 /// At exit (after the window closed): starts the relauncher when an update is ready.
 pub fn apply_on_exit() {
-    let Some(new) = READY.lock().unwrap().clone() else { return };
+    let Some(new) = READY.lock().unwrap().clone() else {
+        // A plain Restart (no update waiting): start the same exe again.
+        if RELAUNCH.load(Ordering::Relaxed) {
+            relaunch_self();
+        }
+        return;
+    };
     let Some(target) = target_exe() else { return };
     let Some(relauncher) = write_relauncher(&relauncher_dir()) else { return };
     let mut cmd = std::process::Command::new(&relauncher);
@@ -233,6 +239,18 @@ pub fn apply_on_exit() {
     }
     if let Err(e) = cmd.spawn() {
         crate::dlog!("couldn't start the relauncher: {e}");
+    }
+}
+
+/// Starts this exe again (the single-instance lock is already released).
+fn relaunch_self() {
+    let Some(exe) = target_exe().or_else(|| std::env::current_exe().ok()) else { return };
+    let mut cmd = std::process::Command::new(&exe);
+    if test_instance() {
+        cmd.arg("--test-instance");
+    }
+    if let Err(e) = cmd.spawn() {
+        crate::dlog!("couldn't restart {}: {e}", exe.display());
     }
 }
 

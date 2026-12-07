@@ -26,9 +26,9 @@ impl App {
         }
     }
 
-    /// Closes the window to restart into the downloaded version (the usual "running tasks"
-    /// question still comes first).
-    fn restart_to_update(&mut self, ctx: &egui::Context) {
+    /// Closes the window and starts AI Terminal again: into the downloaded version when an update
+    /// is ready, else the same exe (the usual "running tasks" question still comes first).
+    pub(super) fn restart_app(&mut self, ctx: &egui::Context) {
         update::RELAUNCH.store(true, std::sync::atomic::Ordering::Relaxed);
         winsys::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
         self.update_dialog = false;
@@ -41,7 +41,7 @@ impl App {
         let b = egui::Button::new(RichText::new("Restart to update").color(Color32::WHITE).size(12.5)).fill(ACCENT);
         let r = ui.add(b).on_hover_text(format!("AI Terminal {tag} is downloaded. It installs when AI Terminal restarts."));
         if r.clicked() {
-            self.restart_to_update(&ui.ctx().clone());
+            self.restart_app(&ui.ctx().clone());
         }
         ui.add_space(8.0);
     }
@@ -143,7 +143,7 @@ impl App {
             update::check(ctx);
         }
         if restart {
-            self.restart_to_update(ctx);
+            self.restart_app(ctx);
         } else if close {
             self.update_dialog = false;
         }

@@ -102,6 +102,7 @@ impl App {
         let size = Vec2::new((screen.width() * 0.8).min(1000.0), (screen.height() * 0.85).min(860.0));
         let mut page_now = page;
         let mut close = false;
+        let mut restart_req = false;
         // Keep the window's header reachable: it may go partly off screen, but not past it.
         let keep = Vec2::new(120.0, 48.0);
         let max_x = ((screen.width() + size.x) / 2.0 - keep.x).max(0.0);
@@ -156,6 +157,21 @@ impl App {
                             page_now = p;
                         }
                     }
+                    // Restart, at the bottom of the page list.
+                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                        ui.add_space(12.0);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(190.0, 34.0), Sense::click());
+                        let painter = ui.painter();
+                        if resp.hovered() {
+                            painter.rect_filled(r, 0.0, CARD);
+                        }
+                        let col = if resp.hovered() { TEXT } else { TEXT_DIM };
+                        widgets::paint_icon(painter, Icon::Restart, egui::pos2(r.left() + 29.0, r.center().y), 13.0, col);
+                        painter.text(egui::pos2(r.left() + 44.0, r.center().y), egui::Align2::LEFT_CENTER, "Restart", egui::FontId::new(14.0, egui::FontFamily::Proportional), col);
+                        if resp.on_hover_text("Close AI Terminal and start it again (sessions you keep in the list can be resumed)").clicked() {
+                            restart_req = true;
+                        }
+                    });
                 });
                 let (sep, _) = ui.allocate_exact_size(Vec2::new(1.0, size.y), Sense::hover());
                 ui.painter().rect_filled(sep, 0.0, BORDER);
@@ -210,6 +226,9 @@ impl App {
         }
         if close {
             self.focus_terminal = true;
+        }
+        if restart_req {
+            self.restart_app(ctx);
         }
     }
 
