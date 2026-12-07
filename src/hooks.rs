@@ -7,7 +7,8 @@
 //! up a few times a second.
 //!
 //! Events: UserPromptSubmit / PreToolUse → `active` (working); Stop → `stop` (done,
-//! waiting for you); Notification → `notify` (e.g. a permission prompt; its message is kept).
+//! waiting for you); Notification → `notify` (e.g. a permission prompt; its message is kept;
+//! idle reminders are dropped).
 //! Ours: SessionStart → `start` with the conversation id (new after /clear), so resume, title
 //! and cost follow the current conversation.
 
@@ -28,6 +29,12 @@ pub fn hook_main(event: &str) -> ! {
         let key: String = key.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         let event: String = event.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         let v = serde_json::from_str::<serde_json::Value>(&input).unwrap_or_default();
+        // Claude Code's idle reminder ("Claude is waiting for your input", ~60 s after it goes
+        // idle, also right after /clear or a resume) isn't a request: Stop already covered a
+        // finished turn, and an idle session with nothing to say doesn't need you.
+        if event == "notify" && is_idle_reminder(&v) {
+            std::process::exit(0);
+        }
         // `start` (SessionStart) carries the conversation id; the others a message, if any.
         let message = if event == "start" {
             v["session_id"].as_str().unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
@@ -239,6 +246,15 @@ pub fn statusline_main() -> ! {
         }
     }
     std::process::exit(0)
+}
+
+/// A Notification that only says the session has been idle for a while.
+fn is_idle_reminder(v: &serde_json::Value) -> bool {
+    match v["notification_type"].as_str() {
+        Some(t) => t == "idle_prompt",
+        // Older Claude Code versions send no type: go by the message.
+        None => v["message"].as_str().is_some_and(|m| m.trim() == "Claude is waiting for your input"),
+    }
 }
 
 /// Writes the hooks settings file for this exe and returns its path.
