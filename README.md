@@ -109,7 +109,8 @@ installs it over the exe you started (Options > General > Updates).
 | Shift+Enter | Newline in Claude Code (sends ESC CR; Settings) |
 | Ctrl+N / Ctrl+Shift+N | New Claude session / unrestricted |
 | Ctrl+Shift+T / Ctrl+Shift+W | New default session / close session |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous session of the project |
+| Ctrl+Tab | Previously active session (press again to toggle back) |
+| Ctrl+Shift+PgDn / Ctrl+Shift+PgUp | Next / previous session of the project |
 | Ctrl+PgUp / Ctrl+PgDn, Ctrl+1…9 | Previous / next project tab, project tab n |
 | Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel | Terminal font size |
 | Shift+PgUp / PgDn / Home / End, wheel | Scrollback |

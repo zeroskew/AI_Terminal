@@ -739,6 +739,10 @@ pub struct App {
     github_pages: std::collections::HashMap<PathBuf, (std::time::Instant, Option<String>)>,
     /// The session last shown in each project (restored when its tab is selected again).
     remembered: std::collections::HashMap<PathBuf, u64>,
+    /// The active session as of the last frame, and the one active before it (Ctrl+Tab goes
+    /// back to that one, so pressing it again toggles between the two).
+    seen_active: Option<u64>,
+    last_active: Option<u64>,
     filter: String,
     toast: Option<(String, Color32, f64)>,
     logo: Option<egui::TextureHandle>,
@@ -947,6 +951,8 @@ impl App {
             project_settings: None,
             github_pages: Default::default(),
             remembered: Default::default(),
+            seen_active: None,
+            last_active: None,
             filter: String::new(),
             toast: None,
             logo,
@@ -1254,6 +1260,22 @@ impl App {
         }
     }
 
+    /// Notes a change of active session: the one shown before becomes Ctrl+Tab's target
+    /// (unless it was closed). Home (no session) doesn't count as a session.
+    fn track_last_active(&mut self) {
+        if self.active == self.seen_active {
+            return;
+        }
+        if let (Some(old), Some(_)) = (self.seen_active, self.active) {
+            if self.tabs.iter().any(|t| t.sess.id == old) {
+                self.last_active = Some(old);
+            }
+        }
+        if self.active.is_some() {
+            self.seen_active = self.active;
+        }
+    }
+
     fn active_tab(&self) -> Option<&Tab> {
         self.tabs.iter().find(|t| Some(t.sess.id) == self.active)
     }
@@ -1349,6 +1371,12 @@ impl App {
                 sess.transcript_title = tt;
                 sess.used = used;
                 self.tabs[i] = Tab { project, created, pin, starred, sess, view: ViewState::default(), bell: false };
+                // The restarted session keeps its place in the Ctrl+Tab history.
+                for slot in [&mut self.seen_active, &mut self.last_active] {
+                    if *slot == Some(id) {
+                        *slot = Some(new_id);
+                    }
+                }
                 self.select_session(new_id);
             }
             Err(e) => self.toast(format!("Couldn't restart: {e}"), RED, ctx),
@@ -1524,6 +1552,13 @@ impl App {
                 if let Some(t) = self.active_tab() {
                     self.renaming = Some((t.sess.id, t.sess.display_name()));
                     self.rename_focus = true;
+                }
+            }
+            LastSession => {
+                // From Home, back to the session shown last.
+                let target = if self.active.is_none() { self.seen_active } else { self.last_active };
+                if let Some(id) = target.filter(|id| self.tabs.iter().any(|t| t.sess.id == *id)) {
+                    self.select_session(id);
                 }
             }
             NextSession | PrevSession => {
@@ -1949,6 +1984,7 @@ impl eframe::App for App {
             self.applied.1 = self.s.ui_scale;
         }
         self.cache.pump(&ctx);
+        self.track_last_active();
         // egui hears of window focus only from Windows' focus messages; if it never had it, make
         // sure the keyboard really comes to us while the window is in front.
         if !ctx.input(|i| i.focused) && winsys::claim_keyboard_focus() {

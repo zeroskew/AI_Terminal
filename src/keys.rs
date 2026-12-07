@@ -10,6 +10,7 @@ pub enum Cmd {
     NewDefault,
     CloseSession,
     RenameSession,
+    LastSession,
     NextSession,
     PrevSession,
     NextProject,
@@ -26,7 +27,7 @@ pub enum Cmd {
     SearchSessions,
 }
 
-pub const ALL: [Cmd; 19] = [
+pub const ALL: [Cmd; 20] = [
     Cmd::Find,
     Cmd::SearchSessions,
     Cmd::Snippets,
@@ -36,6 +37,7 @@ pub const ALL: [Cmd; 19] = [
     Cmd::NewDefault,
     Cmd::CloseSession,
     Cmd::RenameSession,
+    Cmd::LastSession,
     Cmd::NextSession,
     Cmd::PrevSession,
     Cmd::NextProject,
@@ -57,6 +59,7 @@ impl Cmd {
             Cmd::NewDefault => "session.new-default",
             Cmd::CloseSession => "session.close",
             Cmd::RenameSession => "session.rename",
+            Cmd::LastSession => "session.last",
             Cmd::NextSession => "session.next",
             Cmd::PrevSession => "session.previous",
             Cmd::NextProject => "project.next",
@@ -81,6 +84,7 @@ impl Cmd {
             Cmd::NewDefault => "New session (default type)",
             Cmd::CloseSession => "Close session",
             Cmd::RenameSession => "Rename session",
+            Cmd::LastSession => "Previously active session (toggle)",
             Cmd::NextSession => "Next session in the project",
             Cmd::PrevSession => "Previous session in the project",
             Cmd::NextProject => "Next project tab",
@@ -107,8 +111,9 @@ impl Cmd {
             Cmd::NewDefault => KeyboardShortcut::new(cs, Key::T),
             Cmd::CloseSession => KeyboardShortcut::new(cs, Key::W),
             Cmd::RenameSession => KeyboardShortcut::new(Modifiers::NONE, Key::F2),
-            Cmd::NextSession => KeyboardShortcut::new(c, Key::Tab),
-            Cmd::PrevSession => KeyboardShortcut::new(cs, Key::Tab),
+            Cmd::LastSession => KeyboardShortcut::new(c, Key::Tab),
+            Cmd::NextSession => KeyboardShortcut::new(cs, Key::PageDown),
+            Cmd::PrevSession => KeyboardShortcut::new(cs, Key::PageUp),
             Cmd::NextProject => KeyboardShortcut::new(c, Key::PageDown),
             Cmd::PrevProject => KeyboardShortcut::new(c, Key::PageUp),
             Cmd::FontBigger => KeyboardShortcut::new(c, Key::Equals),
