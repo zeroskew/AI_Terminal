@@ -247,6 +247,9 @@ impl App {
                     }
                     let lifted = resp.dragged();
                     let hot = resp.hovered() || lifted;
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     let p = ui.painter();
                     if lifted {
                         p.rect_stroke(r, 5.0, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);

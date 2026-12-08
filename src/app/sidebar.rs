@@ -444,6 +444,9 @@ impl App {
                 let close_resp = ui.interact(br, ui.scope_id().with(("close_session", id)), Sense::click());
                 let pin_resp = ui.interact(pr, ui.scope_id().with(("pin_session", id)), Sense::click());
                 let hovered = resp.hovered() || close_resp.hovered() || pin_resp.hovered();
+                if hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 let p = ui.painter();
                 if selected {
                     p.rect_filled(rect, 5.0, Color32::from_rgb(28, 52, 84));
@@ -877,6 +880,7 @@ impl App {
 fn section_header(ui: &mut Ui, title: &str, n: usize, open: bool) -> egui::Response {
     ui.spacing_mut().item_spacing.y = 0.0;
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let col = if resp.hovered() { TEXT } else { TEXT_FAINT };
     let a = egui::Rect::from_center_size(egui::pos2(r.left() + 5.0, r.center().y), Vec2::splat(8.0));
     let pts = if open {
