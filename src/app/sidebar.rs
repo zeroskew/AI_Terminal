@@ -361,7 +361,10 @@ impl App {
         const GUTTER: f32 = 6.0;
         // Only the panel's own area is reported as used: reporting the widened rect would make
         // the side panel grow by GUTTER every frame (it sizes itself to its content).
-        let full_rect = ui.available_rect_before_wrap();
+        // Kept inside the clip rect: the available rect can reach a few px under the status bar,
+        // where the bottom rows were cut off with nothing showing they scroll.
+        let avail = ui.available_rect_before_wrap();
+        let full_rect = egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, avail.max.y.min(ui.clip_rect().max.y - 4.0)));
         // Quick Access takes the bottom, Favourites the part above it; the list gets the rest.
         self.sidebar_rect = Some(ui.max_rect());
         let quick_h = self.quick_height(full_rect.height());
