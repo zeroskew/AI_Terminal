@@ -562,7 +562,17 @@ impl App {
                 }
             }
         }
-        // Drop stops a run that's still going.
+        // Closing a run that's still going stops it.
+        for r in self.script_runs.iter_mut().filter(|r| close.contains(&r.id)) {
+            r.stop();
+        }
+        // The newest end, for the status bar (kept after its panel closes).
+        if let Some(r) = self.script_runs.iter().filter(|r| r.ended.is_some()).max_by_key(|r| r.ended) {
+            let ended = r.ended.unwrap();
+            if self.last_script.as_ref().is_none_or(|l| l.ended < ended) {
+                self.last_script = Some(LastScript { name: r.name.clone(), exit: r.exit.unwrap_or(-1), stopped: r.stopped, ended });
+            }
+        }
         self.script_runs.retain(|r| !close.contains(&r.id));
     }
 
@@ -739,6 +749,17 @@ pub(super) struct ScriptRun {
     /// When it started, and how long it ran once it ended (for the timer).
     started: Instant,
     took: Option<Duration>,
+    /// When it ended, and whether Stop (or closing it while running) ended it.
+    ended: Option<Instant>,
+    stopped: bool,
+}
+
+/// The last script that ended, for the status bar.
+pub(super) struct LastScript {
+    pub name: String,
+    pub exit: i32,
+    pub stopped: bool,
+    pub ended: Instant,
 }
 
 /// Width of a minimized panel's pill (inside its margins).
@@ -813,6 +834,8 @@ impl ScriptRun {
             dismiss_from: None,
             started: Instant::now(),
             took: None,
+            ended: None,
+            stopped: false,
         })
     }
 
@@ -824,6 +847,7 @@ impl ScriptRun {
         let code = self.child.try_wait().ok().flatten()?.code().unwrap_or(-1);
         self.exit = Some(code);
         self.took = Some(self.started.elapsed());
+        self.ended = Some(Instant::now());
         self.stdin = None;
         Some(code)
     }
@@ -864,6 +888,9 @@ impl ScriptRun {
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.exit = Some(-1);
+        self.took = Some(self.started.elapsed());
+        self.ended = Some(Instant::now());
+        self.stopped = true;
         self.stdin = None;
         self.out.lock().unwrap().extend_from_slice(b"\n[stopped]\n");
     }

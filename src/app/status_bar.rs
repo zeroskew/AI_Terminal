@@ -158,7 +158,46 @@ impl App {
                         ui.label(RichText::new(format!("{n} image{} pasted", if n == 1 { "" } else { "s" })).color(TEXT_DIM).size(12.5));
                     }
                 }
+                self.last_script_status(ui);
             });
+        });
+    }
+
+    /// The newest running script, else the last one that ended: its name, status and how long
+    /// ago it finished. Laid out right to left (it sits in the bar's right-hand group).
+    fn last_script_status(&self, ui: &mut Ui) {
+        let running = self.running_script_names();
+        let (name, status, col, ago) = if let Some(name) = running.last() {
+            let more = if running.len() > 1 { format!(" (+{} more)", running.len() - 1) } else { String::new() };
+            (name.clone(), format!("running…{more}"), ACCENT_HI, None)
+        } else if let Some(l) = &self.last_script {
+            let (status, col) = match l.exit {
+                _ if l.stopped => ("stopped".to_string(), ORANGE),
+                0 => ("done".to_string(), GREEN),
+                c => (format!("failed ({c})"), RED),
+            };
+            (l.name.clone(), status, col, Some(l.ended.elapsed().as_secs()))
+        } else {
+            return;
+        };
+        ui.add_space(14.0);
+        let r = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, col);
+                    ui.add(egui::Label::new(RichText::new(&name).color(TEXT).size(12.5)).truncate().selectable(false));
+                    ui.label(RichText::new(&status).color(col).size(12.5));
+                    if let Some(s) = ago {
+                        ui.label(RichText::new(format!("· {}", time_ago(s))).color(TEXT_FAINT).size(12.5));
+                    }
+                });
+            })
+            .response;
+        r.on_hover_text(match ago {
+            None => format!("Script {name} is running"),
+            Some(s) => format!("Last script: {name}, {status}, finished {}", time_ago(s)),
         });
     }
 
@@ -259,6 +298,20 @@ impl App {
             r.on_hover_text(format!("{provider} {tip}
 {source}"));
         }
+    }
+}
+
+/// "just now", "5m ago", "2h 10m ago", "3d ago".
+fn time_ago(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
+    if secs < 60 {
+        "just now".into()
+    } else if d > 0 {
+        format!("{d}d ago")
+    } else if h > 0 {
+        format!("{h}h {m}m ago")
+    } else {
+        format!("{m}m ago")
     }
 }
 
