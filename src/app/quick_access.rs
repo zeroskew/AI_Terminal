@@ -146,8 +146,9 @@ impl App {
         HEADER_H + self.quick_items().len() as f32 * (ROW_H + 1.0) + 4.0
     }
 
-    /// The Quick Access panel in `rect` (the bottom of the sidebar).
-    pub(super) fn quick_panel(&mut self, ui: &mut Ui, rect: egui::Rect) {
+    /// The Quick Access panel in `rect` (the bottom of the sidebar, `avail` px tall), under the
+    /// Favourites panel that's `fav_h` px tall.
+    pub(super) fn quick_panel(&mut self, ui: &mut Ui, rect: egui::Rect, avail: f32, fav_h: f32) {
         let ctx = ui.ctx().clone();
         let n = self.quick_items().len();
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -160,23 +161,35 @@ impl App {
             let h = ui.interact(edge, egui::Id::unique("quick_resize"), Sense::click_and_drag()).on_hover_text("Drag to resize, double-click to fit the rows");
             if h.double_clicked() {
                 self.s.quick_h = self.quick_fit();
+                if let Some(fav_min) = self.favorites_min() {
+                    let new_q = self.s.quick_h.clamp(MIN_H, (avail * 0.4).max(MIN_H));
+                    self.s.favorites_h = (fav_h - (new_q - rect.height())).max(fav_min);
+                }
             }
             if h.hovered() || h.dragged() {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
                 line = ACCENT_HI;
             }
+            // Remembers the grab offset and both panels' heights at the start of the drag.
             let grab_id = egui::Id::unique("quick_resize_grab");
             if h.drag_started() {
                 if let Some(p) = h.interact_pointer_pos() {
-                    ctx.data_mut(|d| d.insert_temp(grab_id, p.y - rect.top()));
+                    ctx.data_mut(|d| d.insert_temp(grab_id, (p.y - rect.top(), rect.height(), fav_h)));
                 }
             }
             if h.dragged() {
                 if let Some(p) = h.interact_pointer_pos() {
-                    let grab = ctx.data(|d| d.get_temp::<f32>(grab_id)).unwrap_or(0.0);
+                    let (grab, start_q, start_fav) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(grab_id)).unwrap_or((0.0, rect.height(), fav_h));
                     // Clamped to the 40% cap when laid out (quick_height).
                     let max = ctx.content_rect().height();
                     self.s.quick_h = (rect.bottom() - (p.y - grab)).clamp(MIN_H, max);
+                    // The edge is shared with Favourites: it gives or takes the same height, so
+                    // its top edge (and the session list above) stays put. Only once it's at its
+                    // smallest does Quick Access push it up.
+                    if let Some(fav_min) = self.favorites_min() {
+                        let new_q = self.s.quick_h.clamp(MIN_H.min(self.quick_fit()), (avail * 0.4).max(MIN_H));
+                        self.s.favorites_h = (start_fav - (new_q - start_q)).max(fav_min);
+                    }
                 }
             }
         }

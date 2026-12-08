@@ -209,6 +209,12 @@ impl App {
         self.s.favorites_h.clamp(MIN_H.min(fit), (avail * 0.6).max(MIN_H))
     }
 
+    /// The smallest height the panel can be dragged to, or None when it shows just its header.
+    pub(super) fn favorites_min(&mut self) -> Option<f32> {
+        let favs = self.favorites();
+        (!favs.is_empty()).then(|| MIN_H.min(self.favorites_fit(&favs)))
+    }
+
     /// The height that shows every row with no empty space below (a double-click on the top
     /// edge sets it).
     fn favorites_fit(&self, favs: &[Fav]) -> f32 {

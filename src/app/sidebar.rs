@@ -372,7 +372,7 @@ impl App {
         let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
         list_ui.set_clip_rect(list_rect.intersect(ui.clip_rect().expand2(Vec2::new(GUTTER, 0.0))));
         self.favorites_panel(ui, egui::Rect::from_min_max(egui::pos2(full_rect.min.x, panel_rect.max.y), egui::pos2(full_rect.max.x, quick_top)));
-        self.quick_panel(ui, egui::Rect::from_min_max(egui::pos2(full_rect.min.x, quick_top), full_rect.max));
+        self.quick_panel(ui, egui::Rect::from_min_max(egui::pos2(full_rect.min.x, quick_top), full_rect.max), full_rect.height(), fav_h);
         ui.advance_cursor_after_rect(full_rect);
         egui::ScrollArea::vertical().content_margin(egui::Margin { right: GUTTER as i8, ..Default::default() }).auto_shrink([false, false]).show_hinted(&mut list_ui, |ui| {
             let mut last_group: Option<String> = None;
