@@ -73,6 +73,9 @@ pub struct Project {
     /// This project's own default launch (profile name, variant), overriding the global one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_launch: Option<(String, String)>,
+    /// The files, folders and URLs in this project's Quick Access panel, in the user's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quick_items: Vec<QuickItem>,
 }
 
 impl Project {
@@ -435,7 +438,9 @@ pub struct Settings {
     /// Favourites pinned to every project's Favourites panel: snippet names, script keys.
     pub pinned_snippets: Vec<String>,
     pub pinned_scripts: Vec<String>,
-    /// The sidebar's Quick Access panel: files, folders and URLs, in the user's order.
+    /// Quick Access items from before they were per project: moved into the first project
+    /// whose panel is shown.
+    #[serde(skip_serializing)]
     pub quick_items: Vec<QuickItem>,
     /// Height of the Quick Access panel (drag its top edge).
     pub quick_h: f32,
@@ -948,7 +953,7 @@ impl App {
         crate::hooks::watch(cc.egui_ctx.clone());
         if s.projects.is_empty() {
             let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
-            s.projects.push(Project { name: project_name(&home), path: home, collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None });
+            s.projects.push(Project { name: project_name(&home), path: home, collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None, quick_items: Vec::new() });
         }
         images::cleanup_async(s.paste_keep_days, s.paste_limit_bytes());
         let logo = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon_64.png")).ok().map(|icon| {
@@ -1134,7 +1139,7 @@ impl App {
             if w[0] == "--add-project" {
                 let dir = PathBuf::from(&w[1]);
                 if !app.s.projects.iter().any(|p| p.path == dir) {
-                    app.s.projects.push(Project { name: project_name(&dir), path: dir.clone(), collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None });
+                    app.s.projects.push(Project { name: project_name(&dir), path: dir.clone(), collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None, quick_items: Vec::new() });
                 }
                 app.s.selected_project = Some(dir);
             }
@@ -1787,10 +1792,25 @@ impl App {
             }
         }
         let active = self.active;
+        let mut finished: Vec<String> = Vec::new();
         for t in &mut self.tabs {
-            // Interrupted turns may not send Stop; Claude's spinner keeps output flowing while it
-            // works, so 20 s of silence means it isn't working any more.
-            if t.sess.busy && t.sess.idle_for() > Duration::from_secs(20) {
+            // Agents without hooks: working while their "esc to cancel" footer shows.
+            if t.sess.busy_from_screen() && t.sess.exited.is_none() {
+                let now = t.sess.screen_shows_working();
+                if now != t.sess.busy {
+                    crate::dlog!("screen busy #{}: {now}", t.sess.id);
+                    t.sess.busy = now;
+                    if now {
+                        t.sess.fresh = false;
+                        t.sess.attention = None;
+                        t.sess.done = false;
+                    } else {
+                        finished.push(t.sess.hook_key.clone());
+                    }
+                }
+            } else if t.sess.busy && t.sess.idle_for() > Duration::from_secs(20) {
+                // Interrupted turns may not send Stop; Claude's spinner keeps output flowing
+                // while it works, so 20 s of silence means it isn't working any more.
                 t.sess.busy = false;
             }
             // Esc / Ctrl+C while working: done as soon as a new "Interrupted" line shows up.
@@ -1814,6 +1834,12 @@ impl App {
             if focused && active == Some(t.sess.id) {
                 t.sess.attention = None;
                 t.sess.done = false;
+            }
+        }
+        // Messages waiting for a screen-tracked session to finish its turn may go now.
+        for key in finished {
+            for m in self.outbox.iter_mut().filter(|m| m.waiting_for.as_deref() == Some(key.as_str())) {
+                m.waiting_for = None;
             }
         }
         for (id, msg) in &alerts {
@@ -1893,7 +1919,7 @@ impl App {
     fn add_project(&mut self, ctx: &egui::Context) {
         if let Some(dir) = rfd::FileDialog::new().set_title("Add project folder").pick_folder() {
             if !self.s.projects.iter().any(|p| p.path == dir) {
-                self.s.projects.push(Project { name: project_name(&dir), path: dir.clone(), collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None });
+                self.s.projects.push(Project { name: project_name(&dir), path: dir.clone(), collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None, quick_items: Vec::new() });
             }
             let _ = ctx;
             self.select_project(Some(dir));

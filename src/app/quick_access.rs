@@ -1,4 +1,4 @@
-//! The sidebar's Quick Access panel (below Favourites): files, folders and URLs the user keeps
+//! The sidebar's Quick Access panel (below Favourites): each project's own files, folders and URLs the user keeps
 //! at hand. Add them with the header's + (browse, or type a URL) or by dropping files anywhere
 //! on the sidebar. A click opens the item: a file in its associated app, a folder in Explorer, a
 //! URL in the default browser. Drag a row to reorder it; right-click for more.
@@ -16,6 +16,8 @@ const FOLDER_COL: Color32 = ORANGE;
 
 /// The Add URL / Edit dialog.
 pub(super) struct QuickEdit {
+    /// The project whose list it's in.
+    project: PathBuf,
     /// The item edited; None = a new URL.
     index: Option<usize>,
     name: String,
@@ -51,6 +53,23 @@ fn display_name(item: &QuickItem) -> String {
 }
 
 impl App {
+    /// The current project's Quick Access items (empty when there's no project).
+    pub(super) fn quick_items(&self) -> &[QuickItem] {
+        let cur = self.current_project();
+        self.s.projects.iter().find(|p| p.path == cur).map_or(&[], |p| &p.quick_items)
+    }
+
+    /// A project's Quick Access list.
+    fn quick_items_of(&mut self, project: &Path) -> Option<&mut Vec<QuickItem>> {
+        self.s.projects.iter_mut().find(|p| p.path == project).map(|p| &mut p.quick_items)
+    }
+
+    /// The current project's Quick Access list.
+    fn quick_items_mut(&mut self) -> Option<&mut Vec<QuickItem>> {
+        let cur = self.current_project();
+        self.quick_items_of(&cur)
+    }
+
     /// Whether the pointer is over the sidebar (where dropped files go to Quick Access). Asks
     /// Windows: egui's pointer position isn't updated while files are dragged in from Explorer.
     pub(super) fn drop_on_sidebar(&self, ctx: &egui::Context) -> bool {
@@ -65,10 +84,11 @@ impl App {
         let mut added = 0;
         for p in paths {
             let target = p.display().to_string();
-            if self.s.quick_items.iter().any(|q| q.target.eq_ignore_ascii_case(&target)) {
+            if self.quick_items().iter().any(|q| q.target.eq_ignore_ascii_case(&target)) {
                 continue;
             }
-            self.s.quick_items.push(QuickItem { name: String::new(), target });
+            let Some(list) = self.quick_items_mut() else { return };
+            list.push(QuickItem { name: String::new(), target });
             added += 1;
         }
         let msg = match added {
@@ -81,7 +101,7 @@ impl App {
 
     /// Opens an item: a URL in the default browser, a file in its associated app, a folder in Explorer.
     fn open_quick(&mut self, i: usize, ctx: &egui::Context) {
-        let Some(item) = self.s.quick_items.get(i) else { return };
+        let Some(item) = self.quick_items().get(i) else { return };
         let target = item.target.trim().to_string();
         if is_url(&target) {
             crate::links::open_url(&normalize_url(&target));
@@ -100,14 +120,21 @@ impl App {
     /// Shows a file or folder selected in its Explorer folder.
     fn reveal_quick(&self, i: usize) {
         use std::os::windows::process::CommandExt;
-        let Some(item) = self.s.quick_items.get(i) else { return };
+        let Some(item) = self.quick_items().get(i) else { return };
         let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", item.target.trim())).spawn();
     }
 
     /// The panel's height in a sidebar `avail` px tall: just its header when it's empty, else the
     /// saved height (dragged from its top edge), at most 40% of the sidebar.
-    pub(super) fn quick_height(&self, avail: f32) -> f32 {
-        if self.s.quick_items.is_empty() {
+    pub(super) fn quick_height(&mut self, avail: f32) -> f32 {
+        // Items saved before Quick Access was per project go to the first project shown.
+        if !self.s.quick_items.is_empty() {
+            let old = std::mem::take(&mut self.s.quick_items);
+            if let Some(list) = self.quick_items_mut() {
+                list.extend(old);
+            }
+        }
+        if self.quick_items().is_empty() {
             return HEADER_H;
         }
         self.s.quick_h.clamp(MIN_H.min(self.quick_fit()), (avail * 0.4).max(MIN_H))
@@ -116,13 +143,13 @@ impl App {
     /// The height that shows every row with no empty space below (a double-click on the top
     /// edge sets it).
     fn quick_fit(&self) -> f32 {
-        HEADER_H + self.s.quick_items.len() as f32 * (ROW_H + 1.0) + 4.0
+        HEADER_H + self.quick_items().len() as f32 * (ROW_H + 1.0) + 4.0
     }
 
     /// The Quick Access panel in `rect` (the bottom of the sidebar).
     pub(super) fn quick_panel(&mut self, ui: &mut Ui, rect: egui::Rect) {
         let ctx = ui.ctx().clone();
-        let n = self.s.quick_items.len();
+        let n = self.quick_items().len();
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
 
@@ -164,7 +191,7 @@ impl App {
             p.text(egui::pos2(plus.left() - 6.0, head.center().y + 1.0), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::proportional(11.5), TEXT_FAINT);
         }
         let tip = if n == 0 {
-            "Keep files, folders and URLs at hand: drop files anywhere on this side panel, or use + to browse for them or add a URL"
+            "Keep this project's files, folders and URLs at hand: drop files anywhere on this side panel, or use + to browse for them or add a URL"
         } else {
             "Click an item to open it: a file in its associated app, a folder in Explorer, a URL in the default browser. Drop files on this side panel to add them. Drag a row to reorder it, or the top edge to resize."
         };
@@ -206,7 +233,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let mut rows: Vec<egui::Rect> = Vec::with_capacity(n);
                 for idx in 0..n {
-                    let item = &self.s.quick_items[idx];
+                    let item = &self.quick_items()[idx];
                     let target = item.target.trim().to_string();
                     let url = is_url(&target);
                     let path = Path::new(&target);
@@ -313,8 +340,10 @@ impl App {
         }
 
         if let Some((from, to)) = moved {
-            let it = self.s.quick_items.remove(from);
-            self.s.quick_items.insert(if to > from { to - 1 } else { to }, it);
+            if let Some(list) = self.quick_items_mut() {
+                let it = list.remove(from);
+                list.insert(if to > from { to - 1 } else { to }, it);
+            }
         }
         if let Some(i) = open {
             self.open_quick(i, &ctx);
@@ -323,14 +352,16 @@ impl App {
             self.reveal_quick(i);
         }
         if let Some(i) = edit {
-            let it = &self.s.quick_items[i];
-            self.quick_edit = Some(QuickEdit { index: Some(i), name: it.name.clone(), target: it.target.clone(), focus: true });
+            let it = &self.quick_items()[i];
+            self.quick_edit = Some(QuickEdit { project: self.current_project(), index: Some(i), name: it.name.clone(), target: it.target.clone(), focus: true });
         }
         if let Some(i) = remove {
-            self.s.quick_items.remove(i);
+            if let Some(list) = self.quick_items_mut() {
+                list.remove(i);
+            }
         }
         if add_url {
-            self.quick_edit = Some(QuickEdit { index: None, name: String::new(), target: String::new(), focus: true });
+            self.quick_edit = Some(QuickEdit { project: self.current_project(), index: None, name: String::new(), target: String::new(), focus: true });
         }
         if add_files {
             if let Some(files) = rfd::FileDialog::new().set_title("Add files to Quick Access").pick_files() {
@@ -386,9 +417,10 @@ impl App {
         }
         let target = if editing_url { normalize_url(&ed.target) } else { ed.target.trim().trim_matches('"').to_string() };
         let item = QuickItem { name: ed.name.trim().to_string(), target };
+        let Some(list) = self.quick_items_of(&ed.project) else { return };
         match ed.index {
-            Some(i) if i < self.s.quick_items.len() => self.s.quick_items[i] = item,
-            _ => self.s.quick_items.push(item),
+            Some(i) if i < list.len() => list[i] = item,
+            _ => list.push(item),
         }
     }
 }

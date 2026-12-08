@@ -525,6 +525,38 @@ impl Session {
         n
     }
 
+    /// Agents without hooks (everything but Claude): working is read off the screen.
+    pub fn busy_from_screen(&self) -> bool {
+        self.profile.is_agent() && self.profile.kind != Kind::Claude
+    }
+
+    /// The agent's "working" footer is on screen: Antigravity / Qwen "esc to cancel", Codex
+    /// "esc to interrupt" (shown only while a turn runs). Looks at the last few non-empty rows.
+    pub fn screen_shows_working(&self) -> bool {
+        use alacritty_terminal::index::{Column, Line};
+        let t = self.term.lock();
+        let g = t.grid();
+        let mut seen = 0;
+        let mut text = String::new();
+        for line in (0..g.screen_lines()).rev() {
+            let row = &g[Line(line as i32)];
+            text.clear();
+            text.extend((0..g.columns()).map(|c| row[Column(c)].c));
+            if text.trim().is_empty() {
+                continue;
+            }
+            let lower = text.to_ascii_lowercase();
+            if lower.contains("esc to cancel") || lower.contains("esc to interrupt") {
+                return true;
+            }
+            seen += 1;
+            if seen >= 6 {
+                break;
+            }
+        }
+        false
+    }
+
     /// Hash of the text on the live screen (ignoring scrollback position, colors and cursor).
     pub fn screen_hash(&self) -> u64 {
         use alacritty_terminal::index::{Column, Line};
