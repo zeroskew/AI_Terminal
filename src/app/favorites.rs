@@ -204,7 +204,16 @@ impl App {
         if self.favorites().is_empty() {
             return HEADER_H;
         }
-        self.s.favorites_h.clamp(MIN_H, (avail * 0.6).max(MIN_H))
+        let favs = self.favorites();
+        let fit = self.favorites_fit(&favs);
+        self.s.favorites_h.clamp(MIN_H.min(fit), (avail * 0.6).max(MIN_H))
+    }
+
+    /// The height that shows every row with no empty space below (a double-click on the top
+    /// edge sets it).
+    fn favorites_fit(&self, favs: &[Fav]) -> f32 {
+        let both = favs.iter().any(|f| matches!(f, Fav::Snippet(_))) && favs.iter().any(|f| matches!(f, Fav::Script(_)));
+        HEADER_H + favs.len() as f32 * (ROW_H + 1.0) + if both { 8.0 } else { 0.0 } + 4.0
     }
 
     /// The Favourites panel in `rect` (the bottom of the sidebar).
@@ -217,7 +226,10 @@ impl App {
         let mut line = BORDER;
         if !favs.is_empty() {
             let edge = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top()), Vec2::new(rect.width(), 8.0));
-            let h = ui.interact(edge, egui::Id::unique("favorites_resize"), Sense::drag());
+            let h = ui.interact(edge, egui::Id::unique("favorites_resize"), Sense::click_and_drag()).on_hover_text("Drag to resize, double-click to fit the rows");
+            if h.double_clicked() {
+                self.s.favorites_h = self.favorites_fit(&favs);
+            }
             if h.hovered() || h.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
                 line = ACCENT_HI;

@@ -110,7 +110,13 @@ impl App {
         if self.s.quick_items.is_empty() {
             return HEADER_H;
         }
-        self.s.quick_h.clamp(MIN_H, (avail * 0.4).max(MIN_H))
+        self.s.quick_h.clamp(MIN_H.min(self.quick_fit()), (avail * 0.4).max(MIN_H))
+    }
+
+    /// The height that shows every row with no empty space below (a double-click on the top
+    /// edge sets it).
+    fn quick_fit(&self) -> f32 {
+        HEADER_H + self.s.quick_items.len() as f32 * (ROW_H + 1.0) + 4.0
     }
 
     /// The Quick Access panel in `rect` (the bottom of the sidebar).
@@ -124,7 +130,10 @@ impl App {
         let mut line = BORDER;
         if n > 0 {
             let edge = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top()), Vec2::new(rect.width(), 8.0));
-            let h = ui.interact(edge, egui::Id::unique("quick_resize"), Sense::drag());
+            let h = ui.interact(edge, egui::Id::unique("quick_resize"), Sense::click_and_drag()).on_hover_text("Drag to resize, double-click to fit the rows");
+            if h.double_clicked() {
+                self.s.quick_h = self.quick_fit();
+            }
             if h.hovered() || h.dragged() {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
                 line = ACCENT_HI;
