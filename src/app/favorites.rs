@@ -289,9 +289,11 @@ impl App {
         let mut moved: Option<(usize, usize)> = None;
         let body = egui::Rect::from_min_max(egui::pos2(rect.left(), head.bottom()), rect.max);
         let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
-        // A solid bar: the floating one stays hidden until hovered, so nothing showed it scrolls.
-        body_ui.spacing_mut().scroll = crate::theme::solid_scroll();
-        egui::ScrollArea::vertical().id_salt("favorites_scroll").auto_shrink([false, false]).show(&mut body_ui, |ui| {
+        // A bar that shows while the rows overflow (the floating one hides until hovered). Without
+        // min_scrolled_height(0) the viewport is at least 64 px, taller than a small panel's
+        // rows area, so the rows were cut off by the panel with no bar.
+        body_ui.spacing_mut().scroll = crate::theme::shown_scroll();
+        egui::ScrollArea::vertical().id_salt("favorites_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(&mut body_ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let mut prev_script = None;
             let mut rows: Vec<(egui::Rect, bool)> = Vec::with_capacity(favs.len());
