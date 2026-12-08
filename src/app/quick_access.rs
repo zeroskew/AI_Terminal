@@ -110,8 +110,7 @@ impl App {
         if self.s.quick_items.is_empty() {
             return HEADER_H;
         }
-        let want = HEADER_H + self.s.quick_items.len() as f32 * (ROW_H + 1.0) + 4.0;
-        self.s.quick_h.min(want).clamp(MIN_H.min(want), (avail * 0.4).max(MIN_H))
+        self.s.quick_h.clamp(MIN_H, (avail * 0.4).max(MIN_H))
     }
 
     /// The Quick Access panel in `rect` (the bottom of the sidebar).
@@ -139,9 +138,9 @@ impl App {
             if h.dragged() {
                 if let Some(p) = h.interact_pointer_pos() {
                     let grab = ctx.data(|d| d.get_temp::<f32>(grab_id)).unwrap_or(0.0);
-                    // Clamped to the 40% cap and to the rows when laid out (quick_height).
-                    let want = HEADER_H + n as f32 * (ROW_H + 1.0) + 4.0;
-                    self.s.quick_h = (rect.bottom() - (p.y - grab)).clamp(MIN_H.min(want), want);
+                    // Clamped to the 40% cap when laid out (quick_height).
+                    let max = ctx.content_rect().height();
+                    self.s.quick_h = (rect.bottom() - (p.y - grab)).clamp(MIN_H, max);
                 }
             }
         }
