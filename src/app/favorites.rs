@@ -198,15 +198,17 @@ impl App {
         p.fav_order = tags;
     }
 
-    /// The panel's height in a sidebar `avail` px tall: just its header when nothing is starred,
-    /// else the saved height (dragged from its top edge), at most 60% of the sidebar.
-    pub(super) fn favorites_height(&mut self, avail: f32) -> f32 {
+    /// The panel's height in a sidebar `avail` px tall, above a Quick Access panel `quick_h` px
+    /// tall: just its header when nothing is starred, else the saved height (dragged from its top
+    /// edge). The two panels together take at most 75% of the sidebar, so moving the edge between
+    /// them never runs into the cap.
+    pub(super) fn favorites_height(&mut self, avail: f32, quick_h: f32) -> f32 {
         if self.favorites().is_empty() {
             return HEADER_H;
         }
         let favs = self.favorites();
         let fit = self.favorites_fit(&favs);
-        self.s.favorites_h.clamp(MIN_H.min(fit), (avail * 0.6).max(MIN_H))
+        self.s.favorites_h.clamp(MIN_H.min(fit), (avail * 0.75 - quick_h).max(MIN_H))
     }
 
     /// The smallest height the panel can be dragged to, or None when it shows just its header.
@@ -251,7 +253,7 @@ impl App {
             if h.dragged() {
                 if let Some(p) = h.interact_pointer_pos() {
                     let grab = ui.ctx().data(|d| d.get_temp::<f32>(grab_id)).unwrap_or(0.0);
-                    // Clamped to the 60% cap when laid out (favorites_height).
+                    // Clamped to the cap when laid out (favorites_height).
                     let max = ui.ctx().content_rect().height();
                     self.s.favorites_h = (rect.bottom() - (p.y - grab)).clamp(MIN_H, max);
                 }
@@ -287,6 +289,8 @@ impl App {
         let mut moved: Option<(usize, usize)> = None;
         let body = egui::Rect::from_min_max(egui::pos2(rect.left(), head.bottom()), rect.max);
         let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        // A solid bar: the floating one stays hidden until hovered, so nothing showed it scrolls.
+        body_ui.spacing_mut().scroll = crate::theme::solid_scroll();
         egui::ScrollArea::vertical().id_salt("favorites_scroll").auto_shrink([false, false]).show(&mut body_ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let mut prev_script = None;

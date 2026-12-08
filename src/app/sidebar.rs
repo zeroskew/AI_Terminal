@@ -365,7 +365,7 @@ impl App {
         // Quick Access takes the bottom, Favourites the part above it; the list gets the rest.
         self.sidebar_rect = Some(ui.max_rect());
         let quick_h = self.quick_height(full_rect.height());
-        let fav_h = self.favorites_height(full_rect.height() - quick_h);
+        let fav_h = self.favorites_height(full_rect.height(), quick_h);
         let quick_top = full_rect.max.y - quick_h;
         let panel_rect = egui::Rect::from_min_max(full_rect.min, egui::pos2(full_rect.max.x, quick_top - fav_h));
         let list_rect = egui::Rect::from_min_max(panel_rect.min, egui::pos2(panel_rect.max.x + GUTTER, panel_rect.max.y));
