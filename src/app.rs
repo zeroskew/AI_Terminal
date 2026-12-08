@@ -844,8 +844,8 @@ pub struct App {
     script_new_ext: String,
     /// Scripts running (or finished, until closed) in the background, each in a small panel.
     script_runs: Vec<scripts::ScriptRun>,
-    /// The last script that ended (kept after its panel closes), for the status bar.
-    last_script: Option<scripts::LastScript>,
+    /// Scripts that ended this run of the app, oldest first (kept after their panels close; not saved).
+    script_history: Vec<scripts::ScriptEnd>,
     /// Options > Agents: installed copies of the agent CLIs (rescanned every few seconds).
     agent_installs: Option<(std::time::Instant, Vec<crate::agent_install::Installation>)>,
     /// The copy whose Uninstall was clicked once (the second click confirms).
@@ -1034,7 +1034,7 @@ impl App {
             sidebar_rect: None,
             script_new_ext: "ps1".into(),
             script_runs: Vec::new(),
-            last_script: None,
+            script_history: Vec::new(),
             agent_installs: None,
             agent_confirm: None,
             outbox: Vec::new(),

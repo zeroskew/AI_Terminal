@@ -164,18 +164,15 @@ impl App {
     }
 
     /// The newest running script, else the last one that ended: its name, status and how long
-    /// ago it finished. Laid out right to left (it sits in the bar's right-hand group).
-    fn last_script_status(&self, ui: &mut Ui) {
-        let running = self.running_script_names();
-        let (name, status, col, ago) = if let Some(name) = running.last() {
+    /// ago it finished. A click opens the history of this run of the app. Laid out right to left
+    /// (it sits in the bar's right-hand group).
+    fn last_script_status(&mut self, ui: &mut Ui) {
+        let running = self.running_scripts();
+        let (name, status, col, ago) = if let Some((name, ..)) = running.last() {
             let more = if running.len() > 1 { format!(" (+{} more)", running.len() - 1) } else { String::new() };
             (name.clone(), format!("running…{more}"), ACCENT_HI, None)
-        } else if let Some(l) = &self.last_script {
-            let (status, col) = match l.exit {
-                _ if l.stopped => ("stopped".to_string(), ORANGE),
-                0 => ("done".to_string(), GREEN),
-                c => (format!("failed ({c})"), RED),
-            };
+        } else if let Some(l) = self.script_history.last() {
+            let (status, col) = l.status();
             (l.name.clone(), status, col, Some(l.ended.elapsed().as_secs()))
         } else {
             return;
@@ -183,22 +180,71 @@ impl App {
         ui.add_space(14.0);
         let r = ui
             .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
                     ui.painter().circle_filled(dot.center(), 3.5, col);
                     ui.add(egui::Label::new(RichText::new(&name).color(TEXT).size(12.5)).truncate().selectable(false));
-                    ui.label(RichText::new(&status).color(col).size(12.5));
+                    ui.add(egui::Label::new(RichText::new(&status).color(col).size(12.5)).selectable(false));
                     if let Some(s) = ago {
-                        ui.label(RichText::new(format!("· {}", time_ago(s))).color(TEXT_FAINT).size(12.5));
+                        ui.add(egui::Label::new(RichText::new(format!("· {}", time_ago(s))).color(TEXT_FAINT).size(12.5)).selectable(false));
                     }
                 });
             })
-            .response;
-        r.on_hover_text(match ago {
-            None => format!("Script {name} is running"),
-            Some(s) => format!("Last script: {name}, {status}, finished {}", time_ago(s)),
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if r.hovered() {
+            ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, TEXT_FAINT));
+        }
+        let r = r.on_hover_text(match ago {
+            None => format!("Script {name} is running. Click for the script history"),
+            Some(s) => format!("Last script: {name}, {status}, finished {}. Click for the script history", time_ago(s)),
         });
+        let mut clear = false;
+        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_min_width(460.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("SCRIPT HISTORY").size(12.0).family(bold()).color(TEXT_DIM));
+                ui.label(RichText::new("since the app started").size(12.0).color(TEXT_FAINT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add_enabled(!self.script_history.is_empty(), egui::Button::new("Clear all")).on_hover_text("Empty the history (running scripts stay)").clicked() {
+                        clear = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                egui::Grid::new("script_history").num_columns(5).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+                    let row = |ui: &mut Ui, name: &str, cwd: &Path, status: &str, col: Color32, took: Duration, when: String| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.5, col);
+                            ui.label(RichText::new(name).color(TEXT).size(12.5));
+                        });
+                        ui.label(RichText::new(status).color(col).size(12.5));
+                        ui.label(RichText::new(project_name(cwd)).color(TEXT_DIM).size(12.5)).on_hover_text(cwd.display().to_string());
+                        ui.label(RichText::new(duration(took)).monospace().color(TEXT_DIM).size(12.0)).on_hover_text("How long it ran");
+                        ui.label(RichText::new(when).color(TEXT_FAINT).size(12.5));
+                        ui.end_row();
+                    };
+                    for (name, cwd, took) in running.iter().rev() {
+                        row(ui, name, cwd, "running…", ACCENT_HI, *took, "now".into());
+                    }
+                    for h in self.script_history.iter().rev() {
+                        let (status, col) = h.status();
+                        row(ui, &h.name, &h.cwd, &status, col, h.took, time_ago(h.ended.elapsed().as_secs()));
+                    }
+                });
+                if running.is_empty() && self.script_history.is_empty() {
+                    ui.label(RichText::new("No scripts have run since the app started (or the history was cleared).").color(TEXT_FAINT).size(12.5));
+                }
+            });
+        });
+        if clear {
+            self.script_history.clear();
+        }
     }
 
     /// Plan usage in the status bar for the active session's provider: how much of the plan
@@ -299,6 +345,12 @@ impl App {
 {source}"));
         }
     }
+}
+
+/// How long a script ran: m:ss, or h:mm:ss past an hour.
+fn duration(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
 /// "just now", "5m ago", "2h 10m ago", "3d ago".

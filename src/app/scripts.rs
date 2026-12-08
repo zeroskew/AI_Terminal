@@ -265,6 +265,11 @@ impl App {
         self.script_runs.iter().any(|r| r.agent == Some(kind) && r.exit.is_none())
     }
 
+    /// The scripts still running: name, folder, time so far (for the status bar's history).
+    pub(super) fn running_scripts(&self) -> Vec<(String, PathBuf, Duration)> {
+        self.script_runs.iter().filter(|r| r.exit.is_none()).map(|r| (r.name.clone(), r.cwd.clone(), r.started.elapsed())).collect()
+    }
+
     /// Names of the scripts still running (for the taskbar progress).
     pub(super) fn running_script_names(&self) -> Vec<String> {
         self.script_runs.iter().filter(|r| r.exit.is_none()).map(|r| r.name.clone()).collect()
@@ -566,12 +571,10 @@ impl App {
         for r in self.script_runs.iter_mut().filter(|r| close.contains(&r.id)) {
             r.stop();
         }
-        // The newest end, for the status bar (kept after its panel closes).
-        if let Some(r) = self.script_runs.iter().filter(|r| r.ended.is_some()).max_by_key(|r| r.ended) {
-            let ended = r.ended.unwrap();
-            if self.last_script.as_ref().is_none_or(|l| l.ended < ended) {
-                self.last_script = Some(LastScript { name: r.name.clone(), exit: r.exit.unwrap_or(-1), stopped: r.stopped, ended });
-            }
+        // Runs that ended go into the history once (it outlives their panels).
+        for r in self.script_runs.iter_mut().filter(|r| r.ended.is_some() && !r.recorded) {
+            r.recorded = true;
+            self.script_history.push(ScriptEnd { name: r.name.clone(), cwd: r.cwd.clone(), exit: r.exit.unwrap_or(-1), stopped: r.stopped, took: r.took.unwrap_or_default(), ended: r.ended.unwrap() });
         }
         self.script_runs.retain(|r| !close.contains(&r.id));
     }
@@ -752,14 +755,30 @@ pub(super) struct ScriptRun {
     /// When it ended, and whether Stop (or closing it while running) ended it.
     ended: Option<Instant>,
     stopped: bool,
+    /// Added to the script history.
+    recorded: bool,
 }
 
-/// The last script that ended, for the status bar.
-pub(super) struct LastScript {
+/// A script run that ended, for the status bar and its history list.
+pub(super) struct ScriptEnd {
     pub name: String,
+    /// The folder it ran in (its project).
+    pub cwd: PathBuf,
     pub exit: i32,
     pub stopped: bool,
+    pub took: Duration,
     pub ended: Instant,
+}
+
+impl ScriptEnd {
+    /// Its status word and color.
+    pub fn status(&self) -> (String, Color32) {
+        match self.exit {
+            _ if self.stopped => ("stopped".into(), ORANGE),
+            0 => ("done".into(), GREEN),
+            c => (format!("failed ({c})"), RED),
+        }
+    }
 }
 
 /// Width of a minimized panel's pill (inside its margins).
@@ -836,6 +855,7 @@ impl ScriptRun {
             took: None,
             ended: None,
             stopped: false,
+            recorded: false,
         })
     }
 
