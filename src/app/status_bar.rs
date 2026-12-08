@@ -179,17 +179,17 @@ impl App {
         };
         ui.add_space(14.0);
         let r = ui
-            .horizontal(|ui| {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, col);
-                    ui.add(egui::Label::new(RichText::new(&name).color(TEXT).size(12.5)).truncate().selectable(false));
-                    ui.add(egui::Label::new(RichText::new(&status).color(col).size(12.5)).selectable(false));
-                    if let Some(s) = ago {
-                        ui.add(egui::Label::new(RichText::new(format!("· {}", time_ago(s))).color(TEXT_FAINT).size(12.5)).selectable(false));
-                    }
-                });
+            // Right to left like the group it's in, so it hugs the right edge and its click
+            // area is just its own content: time, status, name, dot.
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if let Some(s) = ago {
+                    ui.add(egui::Label::new(RichText::new(format!("· {}", time_ago(s))).color(TEXT_FAINT).size(12.5)).selectable(false));
+                }
+                ui.add(egui::Label::new(RichText::new(&status).color(col).size(12.5)).selectable(false));
+                ui.add(egui::Label::new(RichText::new(&name).color(TEXT).size(12.5)).selectable(false));
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.5, col);
             })
             .response
             .interact(Sense::click())
