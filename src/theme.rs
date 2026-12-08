@@ -98,12 +98,6 @@ pub fn solid_scroll() -> egui::style::ScrollStyle {
     egui::style::ScrollStyle { bar_width: SCROLL_BAR_W, bar_inner_margin: 4.0, foreground_color: true, ..egui::style::ScrollStyle::solid() }
 }
 
-/// A solid scroll bar whose handle shows even when the pointer is elsewhere: for the small
-/// sidebar panels, where a half-cut row is otherwise the only sign there's more.
-pub fn shown_scroll() -> egui::style::ScrollStyle {
-    egui::style::ScrollStyle { dormant_handle_opacity: 0.5, dormant_background_opacity: 0.2, ..solid_scroll() }
-}
-
 /// Font folders: the system one and the per-user one.
 fn font_dirs() -> Vec<PathBuf> {
     let mut v = vec![std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("Fonts")];

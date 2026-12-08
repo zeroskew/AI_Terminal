@@ -242,10 +242,8 @@ impl App {
         if n > 0 {
             let body = egui::Rect::from_min_max(egui::pos2(rect.left(), head.bottom()), rect.max);
             let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
-            // A bar that shows while the rows overflow (the floating one hides until hovered). Without
-            // min_scrolled_height(0) the viewport is at least 64 px, taller than a small panel's
-            // rows area, so the rows were cut off by the panel with no bar.
-            body_ui.spacing_mut().scroll = crate::theme::shown_scroll();
+            // min_scrolled_height(0): otherwise the viewport is at least 64 px, taller than a small
+            // panel's rows area, so the panel cut the rows off and the bar never showed.
             egui::ScrollArea::vertical().id_salt("quick_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(&mut body_ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let mut rows: Vec<egui::Rect> = Vec::with_capacity(n);
