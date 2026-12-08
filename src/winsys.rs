@@ -89,6 +89,20 @@ mod imp {
         })
     }
 
+    /// The mouse pointer relative to the main window's client area, in physical pixels. Unlike
+    /// egui's pointer it stays current while files are dragged over the window from Explorer.
+    pub fn cursor_in_main() -> Option<(f32, f32)> {
+        let h = main_hwnd()?;
+        let mut pt = POINT::default();
+        unsafe {
+            GetCursorPos(&mut pt).ok()?;
+            if !windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut pt).as_bool() {
+                return None;
+            }
+        }
+        Some((pt.x as f32, pt.y as f32))
+    }
+
     pub fn show_main() {
         if let Some(h) = main_hwnd() {
             unsafe {

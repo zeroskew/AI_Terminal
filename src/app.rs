@@ -23,6 +23,7 @@ mod scripts;
 mod agents_ui;
 mod snippets;
 mod favorites;
+mod quick_access;
 mod options;
 mod mcp_api;
 mod launch;
@@ -434,6 +435,10 @@ pub struct Settings {
     /// Favourites pinned to every project's Favourites panel: snippet names, script keys.
     pub pinned_snippets: Vec<String>,
     pub pinned_scripts: Vec<String>,
+    /// The sidebar's Quick Access panel: files, folders and URLs, in the user's order.
+    pub quick_items: Vec<QuickItem>,
+    /// Height of the Quick Access panel (drag its top edge).
+    pub quick_h: f32,
     /// Show estimated session cost in the list and header.
     pub show_cost: bool,
     /// What the session usage shows: "plan" (share of the subscription's 5-hour / weekly
@@ -546,6 +551,8 @@ impl Default for Settings {
             favorites_h: 160.0,
             pinned_snippets: Vec::new(),
             pinned_scripts: Vec::new(),
+            quick_items: Vec::new(),
+            quick_h: 140.0,
             usage_as: "plan".into(),
             keep_sessions: 20,
             active_on_top: true,
@@ -591,6 +598,15 @@ pub struct ScriptModel {
     pub cli: String,
     pub model: String,
     pub effort: String,
+}
+
+/// A Quick Access entry: a file or folder path, or a URL.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct QuickItem {
+    /// Shown name; empty = the file name (or the URL's host and path).
+    pub name: String,
+    pub target: String,
 }
 
 /// A saved prompt / command (Options > Snippets).
@@ -772,6 +788,8 @@ pub struct App {
     confirm_group: Option<(PathBuf, bool)>,
     /// Closing the window while sessions are working asks first.
     confirm_quit: bool,
+    /// Options' Restart button asks first.
+    confirm_restart: bool,
     /// "Clear history" in the header search box's dropdown asks first.
     confirm_clear_find_history: bool,
     /// "Close Anyway" was picked: let the next close request through.
@@ -814,6 +832,10 @@ pub struct App {
     snippet_name_before: Option<(usize, String)>,
     /// When a Favourites row last ran, so a double-click doesn't run it twice.
     fav_last_pick: Option<std::time::Instant>,
+    /// The Add URL / Edit dialog of the Quick Access panel.
+    quick_edit: Option<quick_access::QuickEdit>,
+    /// Where the sidebar was last frame (files dropped on it go to Quick Access).
+    sidebar_rect: Option<egui::Rect>,
     script_new_ext: String,
     /// Scripts running (or finished, until closed) in the background, each in a small panel.
     script_runs: Vec<scripts::ScriptRun>,
@@ -971,6 +993,7 @@ impl App {
             confirm_remove_project: None,
             confirm_group: None,
             confirm_quit: false,
+            confirm_restart: false,
             confirm_clear_find_history: false,
             quit_confirmed: false,
             limits: None,
@@ -1000,6 +1023,8 @@ impl App {
             script_drafts_for: None,
             snippet_name_before: None,
             fav_last_pick: None,
+            quick_edit: None,
+            sidebar_rect: None,
             script_new_ext: "ps1".into(),
             script_runs: Vec::new(),
             agent_installs: None,
@@ -1125,6 +1150,9 @@ impl App {
         }
         if args.iter().any(|a| a == "--options") {
             app.options = Some(OptPage::Terminal);
+        }
+        if args.iter().any(|a| a == "--confirm-restart") {
+            app.confirm_restart = true;
         }
         for w in args.windows(2) {
             if w[0] == "--options-page" {
@@ -1497,6 +1525,10 @@ impl App {
     fn handle_drops(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if dropped.is_empty() {
+            return;
+        }
+        if self.drop_on_sidebar(ctx) {
+            self.add_quick_paths(dropped, ctx);
             return;
         }
         let Some(tab) = self.active_tab_mut() else { return };
@@ -2007,7 +2039,7 @@ impl eframe::App for App {
             self.last_title = title;
         }
 
-        let modal_open = self.viewer.is_some() || self.options.is_some() || self.launch.is_some() || self.project_settings.is_some() || self.plugins.is_some() || self.mcp_servers.is_some() || self.confirm_clear.is_some() || self.model_switch.is_some() || self.confirm_close.is_some() || self.context_info.is_some() || self.confirm_remove_project.is_some() || self.confirm_group.is_some() || self.confirm_quit || self.confirm_clear_find_history || self.snippets_open || self.scripts_open || self.update_dialog;
+        let modal_open = self.viewer.is_some() || self.options.is_some() || self.launch.is_some() || self.project_settings.is_some() || self.plugins.is_some() || self.mcp_servers.is_some() || self.confirm_clear.is_some() || self.model_switch.is_some() || self.confirm_close.is_some() || self.context_info.is_some() || self.confirm_remove_project.is_some() || self.confirm_group.is_some() || self.confirm_quit || self.confirm_restart || self.confirm_clear_find_history || self.snippets_open || self.scripts_open || self.update_dialog || self.quick_edit.is_some();
         if !modal_open {
             self.shortcuts(&ctx);
             self.handle_drops(&ctx);
@@ -2026,6 +2058,8 @@ impl eframe::App for App {
                 .min_size(200.0)
                 .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 4)))
                 .show(ui, |ui| self.sidebar(ui));
+        } else {
+            self.sidebar_rect = None;
         }
         if self.active.is_some() {
             egui::Panel::top("session_header").exact_size(40.0).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(12, 4)).stroke(Stroke::new(1.0, BORDER))).show(ui, |ui| self.header(ui));
@@ -2050,8 +2084,8 @@ impl eframe::App for App {
             } else {
                 self.empty_project(ui, &theme);
             }
-            // Drop hint.
-            if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            // Drop hint (files held over the sidebar go to Quick Access, which shows its own).
+            if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !self.drop_on_sidebar(&ctx) {
                 let r = ui.max_rect().shrink(20.0);
                 ui.painter().rect_filled(r, 10.0, Color32::from_rgba_unmultiplied(0, 120, 212, 40));
                 ui.painter().rect_stroke(r, 10.0, Stroke::new(2.0, ACCENT_HI), egui::StrokeKind::Inside);
@@ -2105,6 +2139,8 @@ impl eframe::App for App {
         self.group_dialog(&ctx);
         self.project_settings_dialog(&ctx);
         self.quit_dialog(&ctx);
+        self.restart_dialog(&ctx);
+        self.quick_edit_dialog(&ctx);
         self.clear_find_history_dialog(&ctx);
         self.update_dialog(&ctx);
         self.show_toast(&ctx);
@@ -2147,6 +2183,51 @@ impl App {
             self.confirm_clear_find_history = false;
             if clear {
                 self.s.find_history.clear();
+            }
+        }
+    }
+
+    /// Options' Restart: Cancel | Restart. It names the running tasks itself, so the quit
+    /// question doesn't follow.
+    fn restart_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_restart {
+            return;
+        }
+        let mut choice: Option<bool> = None;
+        let m = egui::Modal::new(egui::Id::unique("confirm_restart")).frame(egui::Frame::new().fill(PANEL).corner_radius(10).stroke(Stroke::new(1.0, BORDER)).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new("Restart AI Terminal?").size(18.0).family(bold()).color(Color32::WHITE));
+            ui.add_space(10.0);
+            let names: Vec<String> = self.tabs.iter().filter(|t| t.sess.busy && t.sess.exited.is_none()).map(|t| t.sess.display_name()).collect();
+            if names.is_empty() {
+                ui.label(RichText::new("AI Terminal closes and starts again. Sessions kept in the list can be resumed.").color(TEXT));
+            } else {
+                let what = if names.len() == 1 { "This task is still running and will stop:".to_string() } else { format!("These {} tasks are still running and will stop:", names.len()) };
+                ui.label(RichText::new(what).color(TEXT));
+                ui.add_space(4.0);
+                for n in &names {
+                    ui.label(RichText::new(format!("• {n}")).color(ORANGE));
+                }
+            }
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let fill = if names.is_empty() { ACCENT } else { RED };
+                if ui.add(egui::Button::new(RichText::new("Restart").color(Color32::WHITE)).fill(fill).min_size(Vec2::new(90.0, 28.0))).clicked() {
+                    choice = Some(true);
+                }
+                if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(70.0, 28.0))).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if m.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        if let Some(restart) = choice {
+            self.confirm_restart = false;
+            if restart {
+                self.quit_confirmed = true;
+                self.restart_app(ctx);
             }
         }
     }

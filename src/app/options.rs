@@ -228,7 +228,7 @@ impl App {
             self.focus_terminal = true;
         }
         if restart_req {
-            self.restart_app(ctx);
+            self.confirm_restart = true;
         }
     }
 
