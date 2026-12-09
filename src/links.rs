@@ -121,8 +121,10 @@ pub fn open_url(url: &str) {
 }
 
 /// Opens a file in the app associated with its type (Ctrl+click on a non-script file link).
+/// explorer.exe needs backslashes: given "dir\\sub/file.html" it opens Documents instead.
 pub fn open_default(path: &Path) -> Result<(), String> {
-    std::process::Command::new("explorer.exe").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    let file = path.display().to_string().replace('/', "\\");
+    std::process::Command::new("explorer.exe").arg(file).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Editors offered in Options. "auto" = VS Code if installed, else Rider, else the default app.
@@ -152,7 +154,7 @@ pub fn open_file(path: &Path, line: Option<u32>, col: Option<u32>, editor: &str,
         _ if script_command(path).is_some() => {
             std::process::Command::new("notepad.exe").arg(&file).spawn().map(|_| ()).map_err(|e| e.to_string())
         }
-        _ => std::process::Command::new("explorer.exe").arg(&file).spawn().map(|_| ()).map_err(|e| e.to_string()),
+        _ => open_default(path),
     }
 }
 
