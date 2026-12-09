@@ -150,7 +150,10 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 Event::Cut => s.write(b"\x18".to_vec()),
                 Event::Paste(_) | Event::PasteImage(_) => actions.push(Action::Paste),
                 Event::Key { key, pressed: true, modifiers, .. } => {
-                    if let Some(bytes) = key_bytes(*key, *modifiers, mode, opt.shift_enter_alt) {
+                    // Claude Code has no Ctrl+Z undo; send its undo key (Ctrl+_) instead.
+                    let claude_undo = s.profile.is_claude() && *key == Key::Z && modifiers.ctrl && !modifiers.alt && !modifiers.shift;
+                    let bytes = if claude_undo { Some(vec![0x1f]) } else { key_bytes(*key, *modifiers, mode, opt.shift_enter_alt) };
+                    if let Some(bytes) = bytes {
                         {
                             let mut t = s.term.lock();
                             t.scroll_display(Scroll::Bottom);
