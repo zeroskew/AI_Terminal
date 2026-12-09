@@ -28,6 +28,9 @@ fn re() -> &'static regex::Regex {
             r#"|(?P<file>(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\w.-]+[\\/])(?:[\w.@+-]*[\\/])*[\w.@+-]*\.[A-Za-z0-9]{1,8})(?:[:(](?P<line>\d+)(?:[:,](?P<col>\d+))?\)?)?"#,
             // A bare domain with a common ending (not .app / .rs / ...: code like self.app).
             r#"|(?P<domain>\b(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+(?:com|org|net|io|dev|ai|co|gov|edu|info|xyz|me|tv|us|uk|ru|de|fr|jp|cn|ca|au)\b(?:/[^\s"'<>`\[\]{}|\\^]*)?)"#,
+            // A folder: absolute or ./ ../ relative, or relative ending in a separator. After
+            // `domain` so example.org/a stays a URL.
+            r#"|(?P<dir>(?:[A-Za-z]:[\\/]|\.{1,2}[\\/])(?:[\w.@+-]+[\\/]?)*|(?:[\w.-]+[\\/])+)"#,
         ))
         .unwrap()
     })
@@ -84,6 +87,13 @@ pub fn find(text: &str) -> Vec<Found> {
                 end,
                 link: Link::File { path, line: c.name("line").and_then(|l| l.as_str().parse().ok()), col: c.name("col").and_then(|l| l.as_str().parse().ok()) },
             });
+        } else if let Some(m) = c.name("dir") {
+            // A folder is a File link too; the view opens one that resolves to a folder in Explorer.
+            let d = m.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
+            let d = if d.is_empty() || d.ends_with(':') { m.as_str() } else { d };
+            if d.contains(['\\', '/']) {
+                out.push(Found { start: m.start(), end: m.start() + d.len(), link: Link::File { path: d.to_string(), line: None, col: None } });
+            }
         }
     }
     out
@@ -247,6 +257,15 @@ mod tests {
         let t = r"(lib/mod.rs:9)";
         let g = find(t);
         assert_eq!(&t[g[0].start..g[0].end], "lib/mod.rs:9");
+    }
+
+    #[test]
+    fn folders() {
+        let t = r"files are in X:\Work\foot-setups\. and ../up/ or src/ here";
+        let f = find(t);
+        let got: Vec<&str> = f.iter().map(|f| &t[f.start..f.end]).collect();
+        assert_eq!(got, [r"X:\Work\foot-setups\", "../up/", "src/"]);
+        assert_eq!(find("see example.org/a/b")[0].link, Link::Url("https://example.org/a/b".into()));
     }
 
     #[test]

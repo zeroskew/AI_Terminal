@@ -595,7 +595,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                     continue;
                 }
                 // A script file also runs, on Ctrl+click (a plain click only opens it); any
-                // other file opens in its associated app on Ctrl+click.
+                // other file opens in its associated app on Ctrl+click, and a folder in Explorer.
                 let mut run = None;
                 let mut resolved = None;
                 let ok = match &f.link {
@@ -617,8 +617,10 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                     painter.line_segment([Pos2::new(rect.left(), rect.bottom() - 1.0), Pos2::new(rect.right(), rect.bottom() - 1.0)], Stroke::new(1.5, LINK));
                 }
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let is_dir = resolved.as_ref().is_some_and(|p| p.is_dir());
                 let tip = match &f.link {
                     crate::links::Link::Url(u) => format!("Click to open in the browser: {u}"),
+                    crate::links::Link::File { .. } if is_dir => "Click to open in Explorer".to_string(),
                     crate::links::Link::File { line, .. } => {
                         let at = line.map(|l| format!(" at line {l}")).unwrap_or_default();
                         match run {
@@ -636,6 +638,7 @@ Ctrl+click to open in the associated app"),
                 let needs_ctrl = matches!(f.link, crate::links::Link::Command(_));
                 if resp.clicked_by(PointerButton::Primary) && (mods.ctrl || !needs_ctrl) {
                     actions.push(match (run, resolved) {
+                        (_, Some(full)) if is_dir => Action::OpenWithApp(full),
                         (Some(cmd), _) if mods.ctrl => Action::OpenLink(crate::links::Link::Command(cmd)),
                         (None, Some(full)) if mods.ctrl => Action::OpenWithApp(full),
                         _ => Action::OpenLink(f.link.clone()),
