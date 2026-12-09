@@ -26,6 +26,8 @@ pub enum Action {
     Copy(String),
     /// A click on a URL, file path or `! command`.
     OpenLink(crate::links::Link),
+    /// Ctrl+click on a (non-script) file link: open it in the app associated with its type.
+    OpenWithApp(PathBuf),
 }
 
 pub struct ViewOptions<'a> {
@@ -592,13 +594,16 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 if !spans.iter().any(|&(rr, a, b)| rr == pr && (a..=b).contains(&pc)) {
                     continue;
                 }
-                // A script file also runs, on Ctrl+click (a plain click only opens it).
+                // A script file also runs, on Ctrl+click (a plain click only opens it); any
+                // other file opens in its associated app on Ctrl+click.
                 let mut run = None;
+                let mut resolved = None;
                 let ok = match &f.link {
                     crate::links::Link::Url(_) | crate::links::Link::Command(_) => true,
                     crate::links::Link::File { path, .. } => match crate::links::resolve(path, &s.cwd) {
                         Some(full) => {
                             run = crate::links::script_command(&full);
+                            resolved = Some(full);
                             true
                         }
                         None => false,
@@ -619,7 +624,8 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                         match run {
                             Some(_) => format!("Click to open in the editor{at} (does not run it)
 Ctrl+click to run it"),
-                            None => format!("Click to open in the editor{at}"),
+                            None => format!("Click to open in the editor{at}
+Ctrl+click to open in the associated app"),
                         }
                     }
                     crate::links::Link::Command(c) => format!("Ctrl+click to run this command: {c}"),
@@ -629,10 +635,11 @@ Ctrl+click to run it"),
                 });
                 let needs_ctrl = matches!(f.link, crate::links::Link::Command(_));
                 if resp.clicked_by(PointerButton::Primary) && (mods.ctrl || !needs_ctrl) {
-                    actions.push(Action::OpenLink(match run {
-                        Some(cmd) if mods.ctrl => crate::links::Link::Command(cmd),
-                        _ => f.link.clone(),
-                    }));
+                    actions.push(match (run, resolved) {
+                        (Some(cmd), _) if mods.ctrl => Action::OpenLink(crate::links::Link::Command(cmd)),
+                        (None, Some(full)) if mods.ctrl => Action::OpenWithApp(full),
+                        _ => Action::OpenLink(f.link.clone()),
+                    });
                 }
                 break;
             }

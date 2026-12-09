@@ -120,6 +120,11 @@ pub fn open_url(url: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
 
+/// Opens a file in the app associated with its type (Ctrl+click on a non-script file link).
+pub fn open_default(path: &Path) -> Result<(), String> {
+    std::process::Command::new("explorer.exe").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Editors offered in Options. "auto" = VS Code if installed, else Rider, else the default app.
 pub const EDITORS: &[(&str, &str)] = &[("auto", "Automatic (VS Code, then Rider, then the default app)"), ("vscode", "VS Code"), ("rider", "Rider"), ("default", "Default app for the file type"), ("custom", "Custom command")];
 

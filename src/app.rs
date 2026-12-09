@@ -2140,6 +2140,11 @@ impl eframe::App for App {
                     }
                     crate::links::Link::Command(cmd) => self.run_command_link(&ctx, &cmd),
                 },
+                Action::OpenWithApp(full) => {
+                    if let Err(e) = crate::links::open_default(&full) {
+                        self.toast(format!("Couldn't open {}: {e}", full.display()), RED, &ctx);
+                    }
+                }
                 Action::View(p) => {
                     let list = self.active_tab().map(|t| t.sess.pasted_images.clone()).unwrap_or_default();
                     self.viewer = Some(match list.iter().rposition(|x| *x == p) {
