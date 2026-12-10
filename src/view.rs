@@ -594,8 +594,9 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 if !spans.iter().any(|&(rr, a, b)| rr == pr && (a..=b).contains(&pc)) {
                     continue;
                 }
-                // A script file also runs, on Ctrl+click (a plain click only opens it); any
-                // other file opens in its associated app on Ctrl+click, and a folder in Explorer.
+                // A script file opens in the editor on a click and runs on Ctrl+click; any other
+                // file opens in its associated app on a click and in the editor on Ctrl+click; a
+                // folder opens in Explorer.
                 let mut run = None;
                 let mut resolved = None;
                 let ok = match &f.link {
@@ -626,8 +627,8 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                         match run {
                             Some(_) => format!("Click to open in the editor{at} (does not run it)
 Ctrl+click to run it"),
-                            None => format!("Click to open in the editor{at}
-Ctrl+click to open in the associated app"),
+                            None => format!("Click to open in the associated app
+Ctrl+click to open in the editor{at}"),
                         }
                     }
                     crate::links::Link::Command(c) => format!("Ctrl+click to run this command: {c}"),
@@ -640,7 +641,7 @@ Ctrl+click to open in the associated app"),
                     actions.push(match (run, resolved) {
                         (_, Some(full)) if is_dir => Action::OpenWithApp(full),
                         (Some(cmd), _) if mods.ctrl => Action::OpenLink(crate::links::Link::Command(cmd)),
-                        (None, Some(full)) if mods.ctrl => Action::OpenWithApp(full),
+                        (None, Some(full)) if !mods.ctrl => Action::OpenWithApp(full),
                         _ => Action::OpenLink(f.link.clone()),
                     });
                 }
