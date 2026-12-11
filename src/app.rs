@@ -2140,6 +2140,11 @@ impl eframe::App for App {
                     }
                     crate::links::Link::Command(cmd) => self.run_command_link(&ctx, &cmd),
                 },
+                Action::RevealInExplorer(full) => {
+                    if let Err(e) = crate::links::reveal_in_explorer(&full) {
+                        self.toast(format!("Couldn't show {}: {e}", full.display()), RED, &ctx);
+                    }
+                }
                 Action::OpenWithApp(full) => {
                     if let Err(e) = crate::links::open_default(&full) {
                         self.toast(format!("Couldn't open {}: {e}", full.display()), RED, &ctx);

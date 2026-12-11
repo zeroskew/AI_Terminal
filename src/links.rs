@@ -121,6 +121,27 @@ pub fn script_command(path: &Path) -> Option<String> {
     })
 }
 
+/// Files that aren't text (programs, archives, documents, media): Ctrl+click on their link shows
+/// them in Explorer instead of opening them in the editor.
+pub fn is_binary(path: &Path) -> bool {
+    const EXTS: &[&str] = &[
+        "exe", "dll", "msi", "msix", "appx", "sys", "lib", "obj", "pdb", "bin", "dat", "pak", "iso", "img", "vhd", "vhdx", //
+        "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab", "jar", "nupkg", //
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", //
+        "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff", "psd", "tga", "dds", "exr", "hdr", //
+        "mp3", "wav", "ogg", "flac", "m4a", "mp4", "mkv", "avi", "mov", "webm", "wmv", //
+        "ttf", "otf", "woff", "woff2", "db", "sqlite", "uasset", "umap", "fbx", "blend", "max", "ma", "mb",
+    ];
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Opens an Explorer window on the file's folder with the file selected.
+pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let file = path.display().to_string().replace('/', "\\");
+    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{file}\"")).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn on_path(exe: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
 }
@@ -130,7 +151,7 @@ pub fn open_url(url: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
 
-/// Opens a file in the app associated with its type (Ctrl+click on a non-script file link).
+/// Opens a file in the app associated with its type (a click on a non-script file link).
 /// explorer.exe needs backslashes: given "dir\\sub/file.html" it opens Documents instead.
 pub fn open_default(path: &Path) -> Result<(), String> {
     let file = path.display().to_string().replace('/', "\\");

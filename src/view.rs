@@ -28,6 +28,8 @@ pub enum Action {
     OpenLink(crate::links::Link),
     /// Ctrl+click on a (non-script) file link: open it in the app associated with its type.
     OpenWithApp(PathBuf),
+    /// Ctrl+click on a binary file link (.exe, .zip, .pdf, ...): show it selected in Explorer.
+    RevealInExplorer(PathBuf),
 }
 
 pub struct ViewOptions<'a> {
@@ -595,8 +597,9 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                     continue;
                 }
                 // A script file opens in the editor on a click and runs on Ctrl+click; any other
-                // file opens in its associated app on a click and in the editor on Ctrl+click; a
-                // folder opens in Explorer.
+                // file opens in its associated app on a click and in the editor on Ctrl+click (a
+                // binary one, like an .exe or .zip, is shown in Explorer instead); a folder opens
+                // in Explorer.
                 let mut run = None;
                 let mut resolved = None;
                 let ok = match &f.link {
@@ -619,6 +622,9 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 }
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 let is_dir = resolved.as_ref().is_some_and(|p| p.is_dir());
+                let binary = resolved.as_deref().is_some_and(crate::links::is_binary);
+                // A program: a stray click must not start it, so a click shows it and Ctrl+click runs it.
+                let exe = resolved.as_ref().and_then(|p| p.extension()).is_some_and(|e| e.eq_ignore_ascii_case("exe"));
                 let tip = match &f.link {
                     crate::links::Link::Url(u) => format!("Click to open in the browser: {u}"),
                     crate::links::Link::File { .. } if is_dir => "Click to open in Explorer".to_string(),
@@ -627,6 +633,10 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                         match run {
                             Some(_) => format!("Click to open in the editor{at} (does not run it)
 Ctrl+click to run it"),
+                            None if exe => "Click to show in Explorer
+Ctrl+click to run it".to_string(),
+                            None if binary => "Click to open in the associated app
+Ctrl+click to show in Explorer".to_string(),
                             None => format!("Click to open in the associated app
 Ctrl+click to open in the editor{at}"),
                         }
@@ -641,7 +651,9 @@ Ctrl+click to open in the editor{at}"),
                     actions.push(match (run, resolved) {
                         (_, Some(full)) if is_dir => Action::OpenWithApp(full),
                         (Some(cmd), _) if mods.ctrl => Action::OpenLink(crate::links::Link::Command(cmd)),
+                        (None, Some(full)) if exe => if mods.ctrl { Action::OpenWithApp(full) } else { Action::RevealInExplorer(full) },
                         (None, Some(full)) if !mods.ctrl => Action::OpenWithApp(full),
+                        (None, Some(full)) if binary => Action::RevealInExplorer(full),
                         _ => Action::OpenLink(f.link.clone()),
                     });
                 }
