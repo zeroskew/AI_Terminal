@@ -531,7 +531,8 @@ impl Session {
     }
 
     /// The agent's "working" footer is on screen: Antigravity / Qwen "esc to cancel", Codex
-    /// "esc to interrupt" (shown only while a turn runs). Looks at the last few non-empty rows.
+    /// "esc to interrupt" (shown only while a turn runs). Looks at the last few non-empty rows; Codex's timed status
+    /// line counts anywhere, as tips, queued messages and a tall input box push it up.
     pub fn screen_shows_working(&self) -> bool {
         use alacritty_terminal::index::{Column, Line};
         let t = self.term.lock();
@@ -546,13 +547,13 @@ impl Session {
                 continue;
             }
             let lower = text.to_ascii_lowercase();
-            if lower.contains("esc to cancel") || lower.contains("esc to interrupt") {
+            if seen < 6 && (lower.contains("esc to cancel") || lower.contains("esc to interrupt")) {
+                return true;
+            }
+            if is_timed_status(&lower) {
                 return true;
             }
             seen += 1;
-            if seen >= 6 {
-                break;
-            }
         }
         false
     }
@@ -656,8 +657,28 @@ pub fn pretty_title(t: &str, profile: &str) -> String {
     t.to_string()
 }
 
+/// Codex's status line, e.g. "• Working (2m 26s • esc to interrupt)": the hint in parentheses
+/// right after the elapsed time. Takes lowercase text.
+fn is_timed_status(lower: &str) -> bool {
+    let Some(end) = lower.find("esc to interrupt)") else { return false };
+    let Some(open) = lower[..end].rfind('(') else { return false };
+    let time = lower[open + 1..end].trim_end_matches([' ', '•', '·']);
+    time.starts_with(|c: char| c.is_ascii_digit()) && time.ends_with('s') && time.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | 'h' | 'm' | 's'))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_status_line() {
+        use super::is_timed_status;
+        assert!(is_timed_status("• working (2m 26s • esc to interrupt)"));
+        assert!(is_timed_status("  working (0s • esc to interrupt)   "));
+        assert!(is_timed_status("◦ running tests (1h 02m 03s • esc to interrupt) · 1 background terminal running"));
+        assert!(!is_timed_status("codex shows \"esc to interrupt\" while it works"));
+        assert!(!is_timed_status("the footer (esc to interrupt) is shown"));
+        assert!(!is_timed_status("worked for 26s • 10:31 pm"));
+    }
+
     #[test]
     fn pretty_titles() {
         use super::pretty_title;
