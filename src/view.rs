@@ -529,6 +529,12 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
     // ---- Image references ------------------------------------------------------------------
     let mut refs: Vec<(usize, Rect, PathBuf, String)> = Vec::new(); // (first row, span rect, path, label)
     let joins = row_joins(&grid, &wrapped, cols);
+    // Codex numbers each message's images from 1: find which pastes each message used.
+    let codex_blocks = if s.profile.kind == crate::agents::Kind::Codex && grid.iter().any(|row| row_text(row).contains("[Image #")) {
+        codex_image_blocks(&s.term.lock(), s.pasted_images.len())
+    } else {
+        Vec::new()
+    };
     let mut r = 0;
     while r < rows {
         // One logical line (wrapped rows joined); `at` says where each byte came from.
@@ -549,10 +555,15 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
         for f in images::find_refs(&text) {
             let (path, label) = match &f.kind {
                 RefKind::Path(p) => (p.clone(), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
-                RefKind::Placeholder(n) => match s.image_for_placeholder(*n) {
-                    Some(p) => (p.clone(), format!("Image #{n}")),
-                    None => continue,
-                },
+                RefKind::Placeholder(n) => {
+                    // Grid line of the placeholder (history lines are negative).
+                    let line = at.get(f.start).map_or(i32::MIN, |&(row, _)| row as i32 - display_offset as i32);
+                    let codex = codex_blocks.iter().find(|b| (b.0..=b.1).contains(&line)).map(|b| (*n > 0).then(|| s.pasted_images.get(b.2 + n - 1)).flatten());
+                    match codex.unwrap_or_else(|| s.image_for_placeholder(*n)) {
+                        Some(p) => (p.clone(), format!("Image #{n}")),
+                        None => continue,
+                    }
+                }
             };
             if !cache.exists(&path) {
                 continue;
@@ -958,6 +969,30 @@ fn collapse_color_tags(row: &mut Vec<SnapCell>, cols: usize, pal: &crate::term_t
             .collect();
     *row = new_row;
     Some(map)
+}
+
+fn row_text(row: &[SnapCell]) -> String {
+    row.iter().map(|c| if c.c == '\0' { ' ' } else { c.c }).collect()
+}
+
+/// `images::codex_image_blocks` over the whole transcript (scrollback included).
+fn codex_image_blocks(t: &alacritty_terminal::Term<crate::session::Listener>, total: usize) -> Vec<(i32, i32, usize)> {
+    let grid = t.grid();
+    let cols = grid.columns();
+    let top = -(grid.history_size() as i32);
+    let bottom = grid.screen_lines() as i32 - 1;
+    let lines = (top..=bottom).map(|l| {
+        let row = &grid[Line(l)];
+        // Only block starts and placeholder lines need the whole text.
+        let first = row[Column(0)].c;
+        let text = if first == '›' || first == ' ' || first == '\0' {
+            (0..cols).map(|c| match row[Column(c)].c { '\0' => ' ', ch => ch }).collect()
+        } else {
+            first.to_string()
+        };
+        (l, text)
+    });
+    images::codex_image_blocks(lines, total)
 }
 
 fn search_grid(t: &alacritty_terminal::Term<crate::session::Listener>, q: &str, case: bool) -> Vec<(i32, usize, usize)> {

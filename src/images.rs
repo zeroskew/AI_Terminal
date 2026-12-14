@@ -367,6 +367,52 @@ pub fn find_refs(text: &str) -> Vec<Found> {
     out
 }
 
+/// Codex restarts `[Image #N]` at 1 in every message, so its placeholders can't index the
+/// session's pastes directly. Its transcript shows each message (and the composer) as a block
+/// whose first line starts with `›`; continuation lines are indented, and anything else
+/// starting at column 0 ends the block. `lines` is the transcript (line number, text), top
+/// to bottom. Returns, for each block with placeholders, its first and last line and where its
+/// `[Image #1]` sits in a list of `total` pastes: blocks take the newest pastes from the
+/// bottom up, each as many as its highest `#N`.
+pub fn codex_image_blocks(lines: impl Iterator<Item = (i32, String)>, total: usize) -> Vec<(i32, i32, usize)> {
+    let mut blocks: Vec<(i32, i32, usize)> = Vec::new(); // (first, last, highest N)
+    let mut open = false;
+    for (l, text) in lines {
+        match text.chars().next() {
+            Some('›') => {
+                open = true;
+                blocks.push((l, l, 0));
+            }
+            Some(c) if c != ' ' => open = false,
+            _ => {}
+        }
+        if !open {
+            continue;
+        }
+        let b = blocks.last_mut().unwrap();
+        b.1 = l;
+        if text.contains("[Image #") {
+            for f in find_refs(&text) {
+                if let RefKind::Placeholder(n) = f.kind {
+                    b.2 = b.2.max(n);
+                }
+            }
+        }
+    }
+    blocks.retain(|b| b.2 > 0);
+    let mut end = total;
+    let mut out: Vec<(i32, i32, usize)> = blocks
+        .iter()
+        .rev()
+        .map(|&(a, z, n)| {
+            end = end.saturating_sub(n);
+            (a, z, end)
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
 pub fn human_size(bytes: u64) -> String {
     if bytes >= 1 << 20 {
         format!("{:.1} MB", bytes as f64 / (1u64 << 20) as f64)
@@ -404,6 +450,25 @@ mod tests {
         assert_eq!(f.iter().map(|f| f.kind.clone()).collect::<Vec<_>>(), vec![RefKind::Placeholder(1), RefKind::Placeholder(12)]);
         assert_eq!(f[0].start, 2);
         assert_eq!(f[0].end, 12);
+    }
+
+    #[test]
+    fn codex_numbering_restarts_per_message() {
+        let t = [
+            "› Let's create a new indicator: [Image #1] it will",
+            "  display [Image #2] too",
+            "",
+            "• Done.",
+            "› I do not see it: [Image #1]",
+            "• Ok.",
+            "› no images here",
+            "› [Image #1]",
+            "",
+            "GPT medium · Let's create a new indicator: [Image #1] it",
+        ];
+        let lines = t.iter().enumerate().map(|(i, s)| (i as i32, s.to_string()));
+        // 5 pastes: the first one was discarded before sending; the others are #1 #2, #1, #1.
+        assert_eq!(codex_image_blocks(lines, 5), vec![(0, 2, 1), (4, 4, 3), (7, 8, 4)]);
     }
 }
 

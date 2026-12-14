@@ -97,7 +97,8 @@ installs it over the exe you started (Options > General > Updates).
     Show in folder, Copy image, Copy path),
   - the session header shows a strip of everything pasted into that session.
   `[Image #N]` maps to the Nth image pasted into the session (numbering restarts after
-  `/clear`). View menu: previews on/off (Ctrl+Shift+I), preview height, the strip.
+  `/clear`); in Codex, which numbers each message's images from 1, to the Nth image of that
+  message. View menu: previews on/off (Ctrl+Shift+I), preview height, the strip.
 
 ## Shortcuts
 
