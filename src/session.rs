@@ -532,12 +532,14 @@ impl Session {
 
     /// The agent's "working" footer is on screen: Antigravity / Qwen "esc to cancel", Codex
     /// "esc to interrupt" (shown only while a turn runs). Looks at the last few non-empty rows; Codex's timed status
-    /// line counts anywhere, as tips, queued messages and a tall input box push it up.
+    /// line counts anywhere, as tips, queued messages and a tall input box push it up. A long status text pushes the
+    /// hint itself off the row: then the lowest "•" row being cut off at the right edge tells.
     pub fn screen_shows_working(&self) -> bool {
         use alacritty_terminal::index::{Column, Line};
         let t = self.term.lock();
         let g = t.grid();
         let mut seen = 0;
+        let mut status_row = self.profile.kind == Kind::Codex;
         let mut text = String::new();
         for line in (0..g.screen_lines()).rev() {
             let row = &g[Line(line as i32)];
@@ -552,6 +554,13 @@ impl Session {
             }
             if is_timed_status(&lower) {
                 return true;
+            }
+            // The status line sits below the conversation, so only the lowest bullet can be it.
+            if status_row && is_bullet_row(&lower) {
+                if is_clipped(&text) {
+                    return true;
+                }
+                status_row = false;
             }
             seen += 1;
         }
@@ -666,8 +675,37 @@ fn is_timed_status(lower: &str) -> bool {
     time.starts_with(|c: char| c.is_ascii_digit()) && time.ends_with('s') && time.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | 'h' | 'm' | 's'))
 }
 
+/// A Codex row with a bullet in the first column (a message, a tool call or the status line),
+/// except the headings of queued messages, which are listed below the status line. Takes lowercase text.
+fn is_bullet_row(lower: &str) -> bool {
+    let Some(rest) = lower.strip_prefix(['•', '◦']) else { return false };
+    let rest = rest.trim_start();
+    !rest.starts_with("queued ") && !rest.starts_with("messages to be submitted")
+}
+
+/// A full screen row whose text was cut off with "…" at the right edge (a wide character may
+/// leave the last column empty).
+fn is_clipped(row: &str) -> bool {
+    let text = row.trim_end();
+    text.ends_with('…') && row.chars().count() - text.chars().count() <= 1
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_clipped_status_line() {
+        use super::{is_bullet_row, is_clipped};
+        assert!(is_bullet_row("• i'm noticing the sky looks overly cyan …"));
+        assert!(is_bullet_row("◦ working"));
+        assert!(!is_bullet_row("  • a list item in the input box"));
+        assert!(!is_bullet_row("• queued follow-up messages"));
+        assert!(!is_bullet_row("› ask codex to do anything"));
+        assert!(is_clipped("• I think the scales could play a role in this. …"));
+        assert!(is_clipped("• I think the scales could play a role in this. … "));
+        assert!(!is_clipped("• Let me see…                                    "));
+        assert!(!is_clipped("• Astra builds and renders on your machine."));
+    }
+
     #[test]
     fn codex_status_line() {
         use super::is_timed_status;
