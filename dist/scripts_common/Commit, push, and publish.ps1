@@ -13,10 +13,9 @@ if (-not (Test-Path $commit)) { Write-Host "Commit and push.ps1 not found next t
 $cmd = Join-Path $root 'build_publish_exe.cmd'
 if (-not (Test-Path $cmd)) { Write-Host "build_publish_exe.cmd not found in $root." -ForegroundColor Red; exit 1 }
 
-# 1. Commit and push, without its "commit?" question. Should it still stop short (exit 0 for
-#    "nothing to commit" too), the working tree tells: anything left uncommitted means stop here.
+# 1. Commit and push. Should it stop short (exit 0 for "nothing to commit" too), the working
+#    tree tells: anything left uncommitted means stop here.
 Write-Host "== Commit and push" -ForegroundColor Yellow
-$env:AI_TERMINAL_NO_PROMPT = "1"
 & $commit
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Set-Location $root
