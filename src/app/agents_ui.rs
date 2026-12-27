@@ -6,13 +6,24 @@ use super::*;
 use crate::agent_install::{self, Installation, Method};
 use crate::agents::{AgentSpec, AGENTS};
 
+/// Runs an install / uninstall script: (program, arguments).
+#[cfg(not(windows))]
+fn script_runner(_: &App, script: &str) -> (String, Vec<String>) {
+    ("bash".into(), vec!["-c".into(), script.into()])
+}
+#[cfg(windows)]
+fn script_runner(app: &App, script: &str) -> (String, Vec<String>) {
+    (app.pwsh(), ps_args(script))
+}
+
 /// PowerShell arguments that run `script` (passed encoded, so no quoting issues).
+#[cfg(windows)]
 fn ps_args(script: &str) -> Vec<String> {
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"].map(String::from).into_iter().chain([agent_install::encode_ps(script)]).collect()
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+    crate::platform::home().unwrap_or_else(std::env::temp_dir)
 }
 
 impl App {
@@ -26,13 +37,14 @@ impl App {
 
     /// Runs the agent's install command in the background.
     pub(super) fn install_agent(&mut self, ctx: &egui::Context, spec: &AgentSpec) {
-        let script = format!("$ErrorActionPreference = 'Stop'\n{}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n", spec.install);
-        self.run_in_background(ctx, format!("Install {}", spec.name), self.pwsh(), ps_args(&script), home_dir(), Some(spec.kind));
+        let (program, args) = script_runner(self, &agent_install::install_script(spec));
+        self.run_in_background(ctx, format!("Install {}", spec.name), program, args, home_dir(), Some(spec.kind));
     }
 
     fn uninstall_agent(&mut self, ctx: &egui::Context, inst: &Installation, name: &str) {
         let Some(script) = inst.uninstall_command() else { return };
-        self.run_in_background(ctx, format!("Uninstall {name}"), self.pwsh(), ps_args(&script), home_dir(), Some(inst.kind));
+        let (program, args) = script_runner(self, &script);
+        self.run_in_background(ctx, format!("Uninstall {name}"), program, args, home_dir(), Some(inst.kind));
     }
 
     pub(super) fn options_agents(&mut self, ui: &mut Ui) {
@@ -124,7 +136,7 @@ impl App {
                             }
                             if ui.button("Open folder").clicked() {
                                 if let Some(d) = inst.path.parent() {
-                                    let _ = std::process::Command::new("explorer.exe").arg(d).spawn();
+                                    let _ = crate::platform::open_path(d);
                                 }
                             }
                         });
@@ -156,7 +168,8 @@ fn shorten_path(path: &str, max: usize) -> String {
     if path.chars().count() <= max {
         return path.to_string();
     }
-    let parts: Vec<&str> = path.split('\\').collect();
+    const SEP: &str = std::path::MAIN_SEPARATOR_STR;
+    let parts: Vec<&str> = path.split(SEP).collect();
     if parts.len() < 3 {
         return path.to_string();
     }
@@ -178,5 +191,5 @@ fn shorten_path(path: &str, max: usize) -> String {
     if head + tail >= parts.len() {
         return path.to_string();
     }
-    format!("{}\\…\\{}", parts[..head].join("\\"), parts[parts.len() - tail..].join("\\"))
+    format!("{}{SEP}…{SEP}{}", parts[..head].join(SEP), parts[parts.len() - tail..].join(SEP))
 }

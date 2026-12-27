@@ -31,7 +31,7 @@ pub struct AgentSpec {
     pub name: &'static str,
     /// Executable name, without `.exe` / `.cmd`.
     pub exe: &'static str,
-    /// PowerShell command that installs it.
+    /// Command that installs it (PowerShell; bash on Linux).
     pub install: &'static str,
     /// Project page.
     pub url: &'static str,
@@ -42,9 +42,9 @@ pub struct AgentSpec {
 }
 
 pub const AGENTS: [AgentSpec; 6] = [
-    AgentSpec { kind: Kind::Claude, name: "Claude", exe: "claude", install: "irm https://claude.ai/install.ps1 | iex", url: "https://docs.claude.com/en/docs/claude-code/setup", npm: Some("@anthropic-ai/claude-code"), uv: None },
+    AgentSpec { kind: Kind::Claude, name: "Claude", exe: "claude", install: if cfg!(windows) { "irm https://claude.ai/install.ps1 | iex" } else { "curl -fsSL https://claude.ai/install.sh | bash" }, url: "https://docs.claude.com/en/docs/claude-code/setup", npm: Some("@anthropic-ai/claude-code"), uv: None },
     AgentSpec { kind: Kind::Codex, name: "Codex", exe: "codex", install: "npm install -g '@openai/codex'", url: "https://github.com/openai/codex", npm: Some("@openai/codex"), uv: None },
-    AgentSpec { kind: Kind::Antigravity, name: "Antigravity", exe: "agy", install: "irm https://antigravity.google/cli/install.ps1 | iex", url: "https://antigravity.google", npm: None, uv: None },
+    AgentSpec { kind: Kind::Antigravity, name: "Antigravity", exe: "agy", install: if cfg!(windows) { "irm https://antigravity.google/cli/install.ps1 | iex" } else { "curl -fsSL https://antigravity.google/cli/install.sh | bash" }, url: "https://antigravity.google", npm: None, uv: None },
     AgentSpec { kind: Kind::Qwen, name: "Qwen", exe: "qwen", install: "npm install -g '@qwen-code/qwen-code@latest'", url: "https://github.com/QwenLM/qwen-code", npm: Some("@qwen-code/qwen-code"), uv: None },
     AgentSpec { kind: Kind::OpenCode, name: "OpenCode", exe: "opencode", install: "npm install -g opencode-ai@latest", url: "https://opencode.ai", npm: Some("opencode-ai"), uv: None },
     AgentSpec { kind: Kind::Kimi, name: "Kimi", exe: "kimi", install: "uv tool install --python 3.13 kimi-cli", url: "https://github.com/MoonshotAI/kimi-cli", npm: None, uv: Some("kimi-cli") },
@@ -403,18 +403,14 @@ pub fn claude_settings_effort(cwd: &Path) -> Option<String> {
 }
 
 fn run_quiet(program: &str, args: &[&str]) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new(program)
-        .args(args)
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
         // `agy` starts its daily background updater in a new console of its own, which our
         // CREATE_NO_WINDOW doesn't reach: a Windows Terminal window flashed up at start-up.
         // (It must be "true"; "1" is ignored.)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .stdin(std::process::Stdio::null());
+    let out = crate::platform::no_window(&mut cmd).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
 }
 
@@ -528,9 +524,7 @@ pub fn load_catalog(claude: Option<String>, codex: Option<String>, agy: Option<S
 // ---------------------------------------------------------------------------------------------
 // Transcripts: conversation ids and names
 
-pub fn home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
-}
+pub use crate::platform::home;
 
 /// `~/.claude/projects/<cwd with every non-alphanumeric character as '-'>`.
 pub fn claude_dir(cwd: &Path) -> Option<PathBuf> {
@@ -629,17 +623,17 @@ fn first_line(p: &Path) -> Option<String> {
 /// session_meta matches).
 pub fn find_codex_id(cwd: &Path, since: SystemTime, claimed: &std::collections::HashSet<String>) -> Option<String> {
     let since = since - std::time::Duration::from_secs(2);
-    let want = cwd.display().to_string().to_lowercase();
+    let want = norm_path(cwd);
     let mut best: Option<(SystemTime, String)> = None;
     for p in codex_rollouts_since(since) {
         let Some(line) = first_line(&p) else { continue };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         let meta = &v["payload"];
         let (Some(id), Some(c)) = (meta["id"].as_str(), meta["cwd"].as_str()) else { continue };
-        if claimed.contains(id) || c.to_lowercase().trim_end_matches('\\') != want.trim_end_matches('\\') {
+        if claimed.contains(id) || crate::platform::path_key(c) != want {
             continue;
         }
-        let created = std::fs::metadata(&p).and_then(|m| m.created()).unwrap_or(std::time::UNIX_EPOCH);
+        let created = std::fs::metadata(&p).and_then(|m| m.created().or_else(|_| m.modified())).unwrap_or(std::time::UNIX_EPOCH);
         if created >= since && best.as_ref().is_none_or(|(t, _)| created < *t) {
             best = Some((created, id.to_string()));
         }
@@ -763,11 +757,11 @@ pub struct FoundClaude {
 /// transcripts created at or after `before` (those belong to sessions starting right now).
 pub fn scan_claude_conversations(before: SystemTime) -> Vec<FoundClaude> {
     let Some(root) = home().map(|h| h.join(".claude").join("projects")) else { return Vec::new() };
-    let temp: Vec<String> = [std::env::var_os("TEMP"), std::env::var_os("TMP")]
+    let temp: Vec<String> = [std::env::var_os("TEMP"), std::env::var_os("TMP"), std::env::var_os("TMPDIR")]
         .into_iter()
         .flatten()
         .map(|t| norm_path(&PathBuf::from(t)))
-        .chain(["c:\\temp\\claude".to_string()])
+        .chain([if cfg!(windows) { "c:\\temp\\claude" } else { "/tmp" }.to_string()])
         .collect();
     let mut out = Vec::new();
     for dir in std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
@@ -783,7 +777,7 @@ pub fn scan_claude_conversations(before: SystemTime) -> Vec<FoundClaude> {
             }
             let Some(mut f) = read_claude_head(&p) else { continue };
             let n = norm_path(&f.cwd);
-            if temp.iter().any(|t| n == *t || n.starts_with(&format!("{t}\\"))) || !f.cwd.is_dir() {
+            if temp.iter().any(|t| n == *t || n.starts_with(&format!("{t}{}", std::path::MAIN_SEPARATOR))) || !f.cwd.is_dir() {
                 continue;
             }
             let secs = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -799,7 +793,7 @@ pub fn scan_claude_conversations(before: SystemTime) -> Vec<FoundClaude> {
 }
 
 fn norm_path(p: &Path) -> String {
-    p.display().to_string().to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string()
+    crate::platform::path_key(&p.display().to_string())
 }
 
 /// The transcript's id, folder, start time and first typed prompt (from its first lines), or
@@ -1150,9 +1144,10 @@ fn agy_open(p: &Path) -> Option<rusqlite::Connection> {
     Some(c)
 }
 
-/// "file:///x%3A/Some/Dir" → "x:\some\dir" (to compare with a project folder).
+/// "file:///x%3A/Some/Dir" → "x:\some\dir", or on Linux "file:///some/dir" → "/some/dir" (to
+/// compare with a project folder).
 fn file_uri_path(u: &str) -> String {
-    let s = u.strip_prefix("file:///").unwrap_or(u);
+    let s = u.strip_prefix(if cfg!(windows) { "file:///" } else { "file://" }).unwrap_or(u);
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -1164,10 +1159,10 @@ fn file_uri_path(u: &str) -> String {
                 continue;
             }
         }
-        out.push(if b[i] == b'/' { b'\\' } else { b[i] });
+        out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).to_lowercase().trim_end_matches('\\').to_string()
+    crate::platform::path_key(&String::from_utf8_lossy(&out))
 }
 
 /// The workspace folder an Antigravity conversation was started in.
@@ -1179,7 +1174,7 @@ fn agy_workspace(c: &rusqlite::Connection) -> Option<String> {
 /// The Antigravity conversation started in `cwd` since `since` (the oldest unclaimed one).
 pub fn find_agy_id(cwd: &Path, since: SystemTime, claimed: &std::collections::HashSet<String>) -> Option<String> {
     let since = since - std::time::Duration::from_secs(2);
-    let want = cwd.display().to_string().to_lowercase().trim_end_matches('\\').to_string();
+    let want = norm_path(cwd);
     let mut best: Option<(SystemTime, String)> = None;
     for e in std::fs::read_dir(agy_conversations()?).ok()?.flatten() {
         let p = e.path();
@@ -1296,7 +1291,10 @@ mod tests {
         assert_eq!(pb_get(&msg, &[19, 2]), Some(&b"hi"[..]));
         assert_eq!(pb_int(&msg, 1), Some(150));
         assert!(pb_get(&msg, &[20, 1]).is_none());
+        #[cfg(windows)]
         assert_eq!(file_uri_path("file:///x%3A/GameArtists/Other/AI_Terminal/"), "x:\\gameartists\\other\\ai_terminal");
+        #[cfg(not(windows))]
+        assert_eq!(file_uri_path("file:///home/me/My%20App/"), "/home/me/My App");
     }
 
     /// Reads the real Antigravity store (run by hand: `build.cmd test -- --ignored agy`).

@@ -16,10 +16,8 @@ pub fn is_image_path(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// `%TEMP%\AI_Terminal\paste`, where clipboard images are written.
-pub fn paste_dir() -> PathBuf {
-    std::env::temp_dir().join("AI_Terminal").join("paste")
-}
+/// Where clipboard images are written.
+pub use crate::platform::paste_dir;
 
 /// Writes a clipboard bitmap as `paste-<hash>.png`. The same image pasted twice reuses the
 /// file.
@@ -335,13 +333,15 @@ fn re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
         let ext = r"\.(?i:png|jpe?g|gif|bmp|webp)";
+        let root = if cfg!(windows) { r"[A-Za-z]:[\\/]" } else { r"(?:[A-Za-z]:[\\/]|~?/)" };
         regex::Regex::new(&format!(
             concat!(
-                r#""([A-Za-z]:[\\/][^"\r\n]*?{ext})""#,
-                r#"|'([A-Za-z]:[\\/][^'\r\n]*?{ext})'"#,
-                r#"|([A-Za-z]:[\\/][^\s"'<>|*?]*?{ext})(?:[^\w.]|$)"#,
+                r#""({root}[^"\r\n]*?{ext})""#,
+                r#"|'({root}[^'\r\n]*?{ext})'"#,
+                r#"|({root}[^\s"'<>|*?]*?{ext})(?:[^\w.]|$)"#,
                 r#"|\[Image #(\d{{1,4}})\]"#,
             ),
+            root = root,
             ext = ext
         ))
         .unwrap()
@@ -354,9 +354,9 @@ pub fn find_refs(text: &str) -> Vec<Found> {
     for c in re().captures_iter(text) {
         if let Some(m) = c.get(1).or_else(|| c.get(2)) {
             // Include the quotes in the highlighted span.
-            out.push(Found { start: m.start() - 1, end: m.end() + 1, kind: RefKind::Path(PathBuf::from(m.as_str())) });
+            out.push(Found { start: m.start() - 1, end: m.end() + 1, kind: RefKind::Path(crate::links::expand_home(m.as_str())) });
         } else if let Some(m) = c.get(3) {
-            out.push(Found { start: m.start(), end: m.end(), kind: RefKind::Path(PathBuf::from(m.as_str())) });
+            out.push(Found { start: m.start(), end: m.end(), kind: RefKind::Path(crate::links::expand_home(m.as_str())) });
         } else if let Some(m) = c.get(4) {
             let whole = c.get(0).unwrap();
             if let Ok(n) = m.as_str().parse() {
@@ -442,6 +442,15 @@ mod tests {
         assert_eq!(f[1].kind, RefKind::Path(PathBuf::from(r"D:\My Pics\b c.jpeg")));
         assert!(find_refs(r"C:\tmp\a.pngx").is_empty());
         assert!(find_refs(r"C:\tmp\a.txt").is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn finds_unix_paths() {
+        let f = find_refs(r#"> "/home/me/My Pics/a.png" and /tmp/b.JPG, https://x.org/logo"#);
+        assert_eq!(f.iter().map(|f| f.kind.clone()).collect::<Vec<_>>(), vec![RefKind::Path("/home/me/My Pics/a.png".into()), RefKind::Path("/tmp/b.JPG".into())]);
+        let home = crate::platform::home().unwrap();
+        assert_eq!(find_refs("~/c.webp")[0].kind, RefKind::Path(home.join("c.webp")));
     }
 
     #[test]

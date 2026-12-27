@@ -1,4 +1,4 @@
-//! One terminal session: a ConPTY child process plus the alacritty VT emulator that parses its
+//! One terminal session: a child process in a ConPTY (a Unix PTY on Linux) plus the alacritty VT emulator that parses its
 //! output. The PTY I/O runs on alacritty's own event-loop thread; the UI reads the grid under
 //! the terminal lock each frame.
 
@@ -95,9 +95,32 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Profiles on Linux: the agent CLIs that are installed, then the user's shell and the other
+    /// common ones.
+    #[cfg(not(windows))]
+    pub fn detect() -> Vec<Profile> {
+        refresh_path();
+        let mut v: Vec<Profile> = crate::agents::AGENTS
+            .iter()
+            .filter_map(|s| {
+                let p = find_on_path(s.exe).or_else(|| extra_agent_dirs(s.exe).into_iter().find(|p| crate::platform::is_executable(p)))?;
+                Some(Profile { name: s.name.into(), program: p.display().to_string(), args: vec![], kind: s.kind })
+            })
+            .collect();
+        let shell = |name: &str, p: &Path| Profile { name: name.into(), program: p.display().to_string(), args: vec![], kind: Kind::Shell };
+        let own = PathBuf::from(crate::platform::user_shell());
+        let own_name = own.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        v.push(shell(&own_name, &own));
+        for s in ["bash", "zsh", "fish", "nu", "pwsh"].into_iter().filter(|s| *s != own_name) {
+            v.extend(find_on_path(s).map(|p| shell(s, &p)));
+        }
+        v
+    }
+
     /// Profiles: Claude, Codex and the other agent CLIs (when installed), then the shells
     /// pwsh (if on PATH), powershell and cmd. An executable that isn't an .exe (an npm .cmd
     /// shim) is started through `cmd /s /c`.
+    #[cfg(windows)]
     pub fn detect() -> Vec<Profile> {
         refresh_path();
         let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
@@ -149,9 +172,18 @@ impl Profile {
 }
 
 pub const CLAUDE: &str = "Claude";
+#[cfg(windows)]
 pub const CODEX: &str = "Codex";
 
 /// Where we also look for the agent CLIs when they aren't on PATH.
+#[cfg(not(windows))]
+pub(crate) fn extra_agent_dirs(exe: &str) -> Vec<PathBuf> {
+    let home = crate::platform::home();
+    home.iter().flat_map(|h| [".local/bin", ".npm-global/bin", ".bun/bin", ".opencode/bin"].map(|d| h.join(d).join(exe))).collect()
+}
+
+/// Where we also look for the agent CLIs when they aren't on PATH.
+#[cfg(windows)]
 pub(crate) fn extra_agent_dirs(exe: &str) -> Vec<PathBuf> {
     let mut v = Vec::new();
     let file = format!("{exe}.exe");
@@ -174,13 +206,17 @@ pub(crate) fn extra_agent_dirs(exe: &str) -> Vec<PathBuf> {
 
 /// Appends to our PATH the folders the registry PATH gained since we started (an agent CLI
 /// installed meanwhile), so detection and the sessions we start (which inherit it) see them.
+/// On Linux: the folders the user's login shell has on its PATH (see `login_shell_path`).
 pub(crate) fn refresh_path() {
     #[cfg(windows)]
+    let more = crate::winsys::registry_path();
+    #[cfg(not(windows))]
+    let more = crate::platform::login_shell_path().to_vec();
     {
         let mut cur: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-        let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+        let norm = |p: &Path| crate::platform::path_key(&p.to_string_lossy());
         let mut added = false;
-        for d in crate::winsys::registry_path() {
+        for d in more {
             if !cur.iter().any(|c| norm(c) == norm(&d)) {
                 cur.push(d);
                 added = true;
@@ -198,7 +234,7 @@ pub(crate) fn refresh_path() {
 }
 
 pub(crate) fn find_on_path(exe: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(exe)).find(|p| p.is_file())
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(exe)).find(|p| crate::platform::is_executable(p))
 }
 
 pub struct Session {
@@ -294,10 +330,10 @@ impl Session {
         env.insert("TERM_PROGRAM".to_string(), "AI_Terminal".to_string());
         env.insert(crate::hooks::ENV_KEY.to_string(), hook_key.clone());
         let options = tty::Options {
-            // alacritty joins program + args into one command line; quote a program path
+            // On Windows alacritty joins program + args into one command line; quote a program path
             // with spaces (C:\Program Files\...).
             shell: Some(tty::Shell::new(
-                if profile.program.contains(' ') && !profile.program.starts_with('"') { format!("\"{}\"", profile.program) } else { profile.program.clone() },
+                if cfg!(windows) && profile.program.contains(' ') && !profile.program.starts_with('"') { format!("\"{}\"", profile.program) } else { profile.program.clone() },
                 {
                     let mut a = profile.args.clone();
                     a.extend(crate::agents::build_args(profile.kind, &opts, &name, resume.as_deref(), &hook_key));
@@ -308,6 +344,7 @@ impl Session {
             drain_on_exit: true,
             env,
             // Quote each argument (names, paths, -c key="value") with Windows CRT rules.
+            #[cfg(windows)]
             escape_args: true,
         };
         let ws = WindowSize { num_lines: size.rows as u16, num_cols: size.cols as u16, cell_width: cell.0, cell_height: cell.1 };

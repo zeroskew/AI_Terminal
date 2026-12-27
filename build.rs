@@ -67,12 +67,12 @@ fn main() {
     println!("cargo:rerun-if-changed=tools/relauncher.rs");
     println!("cargo:rerun-if-env-changed=AI_TERMINAL_VERSION");
     println!("cargo:rustc-env=AI_TERMINAL_VERSION={}", build_version());
-    build_relauncher();
-    println!("cargo:rerun-if-changed=assets/ai_terminal.rc");
-    println!("cargo:rerun-if-changed=assets/ai_terminal.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    build_relauncher();
+    println!("cargo:rerun-if-changed=assets/ai_terminal.rc");
+    println!("cargo:rerun-if-changed=assets/ai_terminal.ico");
     let Some(rc) = find_rc() else {
         println!("cargo:warning=rc.exe not found; building without the exe icon");
         return;

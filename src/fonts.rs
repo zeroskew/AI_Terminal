@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The default terminal font list.
+#[cfg(windows)]
 pub const DEFAULT_LIST: &str = "'MesloLGS NF', 'JetBrainsMono Nerd Font', 'FiraCode Nerd Font', 'Hack Nerd Font', 'Cascadia Code PL', 'Cascadia Code', 'Consolas', Menlo, 'Courier New', monospace";
+#[cfg(not(windows))]
+pub const DEFAULT_LIST: &str = "'MesloLGS NF', 'JetBrainsMono Nerd Font', 'FiraCode Nerd Font', 'Hack Nerd Font', 'Cascadia Code', 'JetBrains Mono', 'Adwaita Mono', 'Source Code Pro', 'Noto Sans Mono', 'DejaVu Sans Mono', 'Liberation Mono', monospace";
 
 #[derive(Clone, Debug)]
 pub struct Face {
@@ -37,12 +40,37 @@ pub fn parse_list(s: &str) -> Vec<String> {
     s.split(',').map(|p| p.trim().trim_matches(|c| c == '\'' || c == '"').trim().to_string()).filter(|p| !p.is_empty()).collect()
 }
 
-fn font_dirs() -> Vec<PathBuf> {
+/// Font folders: the system ones and the per-user ones.
+#[cfg(windows)]
+pub fn font_dirs() -> Vec<PathBuf> {
     let mut v = vec![std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("Fonts")];
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         v.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
     }
     v
+}
+
+/// Font folders: the system ones and the per-user ones.
+#[cfg(not(windows))]
+pub fn font_dirs() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = vec!["/usr/share/fonts".into(), "/usr/local/share/fonts".into()];
+    if let Some(h) = crate::platform::home() {
+        v.extend([h.join(".local/share/fonts"), h.join(".fonts")]);
+    }
+    v
+}
+
+/// The font files in `dir`, and on Linux in its subfolders (there's one per package there).
+fn font_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        let ext = p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).unwrap_or_default();
+        if matches!(ext.as_str(), "ttf" | "otf" | "ttc") {
+            out.push(p);
+        } else if depth > 0 && p.is_dir() {
+            font_files(&p, depth - 1, out);
+        }
+    }
 }
 
 fn be16(b: &[u8], o: usize) -> Option<u16> {
@@ -134,13 +162,14 @@ pub fn installed() -> &'static [Face] {
     ALL.get_or_init(|| {
         let mut v = Vec::new();
         for d in font_dirs() {
-            let Ok(rd) = std::fs::read_dir(d) else { continue };
-            for e in rd.flatten() {
-                let p = e.path();
-                let ext = p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).unwrap_or_default();
-                if matches!(ext.as_str(), "ttf" | "otf" | "ttc") {
-                    v.extend(scan_file(&p));
-                }
+            let mut files = Vec::new();
+            font_files(&d, if cfg!(windows) { 0 } else { 6 }, &mut files);
+            // Folders are listed in any order on Linux; keep the pick the same every time.
+            if cfg!(not(windows)) {
+                files.sort();
+            }
+            for p in files {
+                v.extend(scan_file(&p));
             }
         }
         v
@@ -182,10 +211,11 @@ mod tests {
     #[test]
     fn css_list() {
         assert_eq!(parse_list(DEFAULT_LIST)[0], "MesloLGS NF");
-        assert_eq!(parse_list(DEFAULT_LIST).len(), 10);
+        assert_eq!(parse_list(DEFAULT_LIST).last().unwrap(), "monospace");
         assert_eq!(parse_list(r#""A B",  C ,'D'"#), vec!["A B", "C", "D"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn finds_installed_windows_fonts() {
         // Consolas ships with Windows: found by its internal name, regular + bold.

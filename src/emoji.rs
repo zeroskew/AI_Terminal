@@ -2,11 +2,13 @@
 //! A browser-based terminal shows them in color, so we do the same here:
 //! DirectWrite + Direct2D rasterize the emoji with Segoe UI Emoji's color layers into a
 //! bitmap, cached as a texture per (emoji, pixel size, color). The terminal draws that texture
-//! in the emoji's cells.
+//! in the emoji's cells. On Linux Pango + Cairo do it (emoji_linux.rs).
 
 use std::collections::HashMap;
 
-use egui::{ColorImage, TextureHandle, TextureId, TextureOptions};
+#[cfg(windows)]
+use egui::ColorImage;
+use egui::{TextureHandle, TextureId, TextureOptions};
 
 /// Whether a cell's text should be drawn as a color emoji: anything in the emoji planes
 /// (U+1F000…), characters that default to emoji presentation in the BMP (⚪ ✅ ⭐ …), and any
@@ -55,9 +57,11 @@ fn render(text: &str, size: [u32; 2], fg: egui::Color32) -> Option<ColorImage> {
 }
 
 #[cfg(not(windows))]
-fn render(_: &str, _: [u32; 2], _: egui::Color32) -> Option<ColorImage> {
-    None
-}
+#[path = "emoji_linux.rs"]
+mod imp;
+
+#[cfg(not(windows))]
+use imp::render;
 
 #[cfg(windows)]
 mod imp {
@@ -184,9 +188,13 @@ mod tests {
 
     #[test]
     fn renders_in_color() {
+        // Linux without Pango or an emoji font (a build container): nothing to test.
+        #[cfg(not(windows))]
+        let Some(img) = imp::render("🟢", [40, 40], egui::Color32::WHITE) else { return };
+        #[cfg(windows)]
         let img = imp::render("🟢", [40, 40], egui::Color32::WHITE).expect("render");
-        // A green circle: some opaque pixels with green clearly dominant.
-        let green = img.pixels.iter().filter(|p| p.a() > 200 && p.g() as i32 > p.r() as i32 + 60).count();
+        // A green circle: some opaque pixels with green clearly dominant (Noto's is #7cb342).
+        let green = img.pixels.iter().filter(|p| p.a() > 200 && p.g() as i32 > p.r() as i32 + 40).count();
         assert!(green > 100, "green pixels: {green}");
     }
 }

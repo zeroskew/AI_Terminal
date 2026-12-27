@@ -112,16 +112,15 @@ impl App {
             self.toast(format!("Not found: {target}"), RED, ctx);
             return;
         }
-        if let Err(e) = std::process::Command::new("explorer.exe").arg(&path).spawn() {
+        if let Err(e) = crate::platform::open_path(&path) {
             self.toast(format!("Couldn't open {target}: {e}"), RED, ctx);
         }
     }
 
     /// Shows a file or folder selected in its Explorer folder.
     fn reveal_quick(&self, i: usize) {
-        use std::os::windows::process::CommandExt;
         let Some(item) = self.quick_items().get(i) else { return };
-        let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", item.target.trim())).spawn();
+        let _ = crate::platform::reveal(Path::new(item.target.trim()));
     }
 
     /// The panel's height in a sidebar `avail` px tall: just its header when it's empty, else the
@@ -206,7 +205,7 @@ impl App {
         let tip = if n == 0 {
             "Keep this project's files, folders and URLs at hand: drop files anywhere on this side panel, or use + to browse for them or add a URL"
         } else {
-            "Click an item to open it: a file in its associated app, a folder in Explorer, a URL in the default browser. Drop files on this side panel to add them. Drag a row to reorder it, or the top edge to resize."
+            "Click an item to open it: a file in its associated app, a folder in the file manager, a URL in the default browser. Drop files on this side panel to add them. Drag a row to reorder it, or the top edge to resize."
         };
         ui.interact(egui::Rect::from_min_max(head.min, egui::pos2(plus.left() - 2.0, head.bottom())), egui::Id::unique("quick_head"), Sense::hover()).on_hover_text(tip);
         let plus_resp = ui.interact(plus, egui::Id::unique("quick_add"), Sense::click()).on_hover_text("Add files, a folder or a URL");
@@ -292,7 +291,7 @@ impl App {
                     } else if missing {
                         "Not found: it was moved or deleted"
                     } else if folder {
-                        "Click to open the folder in Explorer"
+                        "Click to open the folder"
                     } else {
                         "Click to open it in its associated app"
                     };
@@ -404,7 +403,7 @@ impl App {
             ui.label(RichText::new(title).size(18.0).family(bold()).color(Color32::WHITE));
             ui.add_space(12.0);
             ui.label(RichText::new(if editing_url { "URL" } else { "Path" }).color(TEXT_DIM));
-            let hint = if editing_url { "https://example.com" } else { "C:\\path\\to\\file.txt" };
+            let hint = if editing_url { "https://example.com" } else { if cfg!(windows) { "C:\\path\\to\\file.txt" } else { "/path/to/file.txt" } };
             let t = ui.add(egui::TextEdit::singleline(&mut ed.target).hint_text(hint).desired_width(f32::INFINITY));
             if std::mem::take(&mut ed.focus) {
                 t.request_focus();
@@ -490,6 +489,7 @@ mod tests {
         assert_eq!(normalize_url(" http://x.y "), "http://x.y");
     }
 
+    #[cfg(windows)]
     #[test]
     fn names() {
         let item = |t: &str| QuickItem { name: String::new(), target: t.into() };

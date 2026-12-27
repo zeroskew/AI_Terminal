@@ -1,6 +1,6 @@
 # AI Terminal
 
-A Windows terminal for AI CLI sessions (Claude Code, Codex, Antigravity CLI, Qwen Code, OpenCode,
+A Windows and Linux terminal for AI CLI sessions (Claude Code, Codex, Antigravity CLI, Qwen Code, OpenCode,
 Kimi CLI, shells), with **previews of pasted
 images inside the terminal**.
 
@@ -21,6 +21,9 @@ images inside the terminal**.
 [Releases page](https://github.com/zeroskew/AI_Terminal/releases). AI Terminal updates itself: it
 checks for a new release now and then, downloads it in the background and, when you restart,
 installs it over the exe you started (Options > General > Updates).
+
+On **Linux** (Fedora, CachyOS / Arch and others with glibc 2.35 or newer) build it from source: see
+[Linux](#linux).
 
 ## Features
 
@@ -120,6 +123,38 @@ installs it over the exe you started (Options > General > Updates).
 | Double / triple click | Select word / line |
 
 Pasted images are trimmed from the paste folder at start-up and after each pasted image: files older than **Settings → Images → Keep images for** (default 30 days) are deleted, then the oldest files until the folder fits **Folder size limit** (default 1 GB). 0 means unlimited for either.
+
+## Linux
+
+```
+sudo dnf install gcc git        (Fedora)
+sudo pacman -S gcc git          (CachyOS / Arch)
+```
+
+Install Rust from [rustup.rs](https://rustup.rs), then in a clone of this repository:
+
+```
+bash build.sh install           (builds, installs into ~/.local and adds a menu entry)
+```
+
+It runs on Wayland and X11. What differs from Windows:
+
+- Shells are your own (`$SHELL`) plus bash, zsh, fish, nu and pwsh when installed. Agent CLIs are looked for
+  on your login shell's PATH, so ones installed through nvm, fnm or `~/.local/bin` are found.
+- npm agents installed from Options > Agents go to `~/.local` when npm's own folder needs root.
+- No tray icon, taskbar badge or taskbar progress; closing the window exits.
+- **Dropping files on the window works on X11 only** (a limit of the windowing library on Wayland): copy
+  the files and paste them instead.
+- Run As Admin and `! command` links "as root" open a terminal window that uses `sudo`.
+- Scripts are `.sh`, `.py` and `.ps1` (with pwsh); common ones live in `~/.local/share/ai_terminal/scripts_common`.
+- Files: settings in `~/.local/share/ai_terminal`, events and logs in `~/.local/state/ai_terminal`, pasted images
+  in `~/.cache/ai_terminal/paste`.
+- Notifications use `notify-send` (libnotify), opening files `xdg-open`, color emoji Pango and an emoji font
+  (`google-noto-color-emoji-fonts` / `noto-fonts-emoji`), updates `curl`. Desktops normally have them all.
+
+Self-update needs a release that carries `ai_terminal-linux-x86_64.zip`. To add it to a release, on Linux:
+`bash build.sh package <tag>`, then `gh release upload <tag> dist/ai_terminal-linux-x86_64.zip`. A build only
+runs on distributions with the same or a newer glibc than the one it was built on.
 
 ## Building
 

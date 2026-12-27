@@ -412,7 +412,7 @@ impl App {
                 x += 72.0;
             }
             let sel = egui::Rect::from_min_size(egui::pos2(r.left() + 12.0 + 9.0 * 8.4, y0 + 40.0), Vec2::new(8.4 * 8.0, 19.0));
-            p.text(egui::pos2(r.left() + 12.0, y0 + 40.0), egui::Align2::LEFT_TOP, "C:\\Work>", font.clone(), term_theme::c(t.foreground));
+            p.text(egui::pos2(r.left() + 12.0, y0 + 40.0), egui::Align2::LEFT_TOP, if cfg!(windows) { "C:\\Work>" } else { "~/work$" }, font.clone(), term_theme::c(t.foreground));
             p.rect_filled(sel, 0.0, term_theme::c(t.selection));
             p.text(sel.min, egui::Align2::LEFT_TOP, "selected", font.clone(), term_theme::c(t.foreground));
             p.rect_filled(egui::Rect::from_min_size(egui::pos2(sel.right() + 8.0, y0 + 40.0), Vec2::new(9.0, 19.0)), 1.0, term_theme::c(t.cursor));
@@ -533,7 +533,7 @@ impl App {
             if ui.button("Open paste folder").clicked() {
                 let d = images::paste_dir();
                 let _ = std::fs::create_dir_all(&d);
-                let _ = std::process::Command::new("explorer.exe").arg(&d).spawn();
+                let _ = crate::platform::open_path(&d);
             }
             if ui.button("Clean up now").on_hover_text("Apply the limits above right away").clicked() {
                 images::cleanup_async(self.s.paste_keep_days, self.s.paste_limit_bytes());
@@ -559,30 +559,33 @@ impl App {
 
         Self::opt_heading(ui, "WINDOW");
         let mut startup = self.s.launch_on_startup;
-        if Self::opt_check(ui, &mut startup, "Launch on Windows startup", "Automatically start AI Terminal when you log in (minimized to tray).") {
+        if Self::opt_check(ui, &mut startup, if cfg!(windows) { "Launch on Windows startup" } else { "Launch at login" }, if winsys::HAS_TRAY { "Automatically start AI Terminal when you log in (minimized to tray)." } else { "Automatically start AI Terminal when you log in (minimized)." }) {
             match winsys::set_autostart(startup) {
                 Ok(()) => {
                     self.s.launch_on_startup = startup;
-                    if startup && !self.s.minimize_to_tray && self.s.close_action != "tray" {
+                    if winsys::HAS_TRAY && startup && !self.s.minimize_to_tray && self.s.close_action != "tray" {
                         self.s.minimize_to_tray = true;
                     }
                 }
                 Err(e) => self.toast(e, RED, &ui.ctx().clone()),
             }
         }
-        Self::opt_check(ui, &mut self.s.single_instance, "Allow only one instance", "Launching AI Terminal again brings the running window to the front (also from the tray or minimized) instead of opening another one.");
-        Self::opt_check(ui, &mut self.s.minimize_to_tray, "Minimize to system tray", "When minimizing the window, hide it to the system tray and keep sessions running.");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("When I close the app").size(14.5).color(TEXT));
-            for (v, label) in [("exit", "Exit it"), ("minimize", "Minimize it"), ("tray", "Hide to system tray")] {
-                ui.add_space(10.0);
-                ui.radio_value(&mut self.s.close_action, v.to_string(), label);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(28.0);
-            ui.label(RichText::new("Minimize and system tray keep sessions running. To really quit, use Quit from the tray icon's menu.").size(12.5).color(TEXT_DIM));
-        });
+        Self::opt_check(ui, &mut self.s.single_instance, "Allow only one instance", "Launching AI Terminal again brings the running window to the front (also when hidden or minimized) instead of opening another one.");
+        // Without a tray icon there would be no way to quit, so closing always exits.
+        if winsys::HAS_TRAY {
+            Self::opt_check(ui, &mut self.s.minimize_to_tray, "Minimize to system tray", "When minimizing the window, hide it to the system tray and keep sessions running.");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("When I close the app").size(14.5).color(TEXT));
+                for (v, label) in [("exit", "Exit it"), ("minimize", "Minimize it"), ("tray", "Hide to system tray")] {
+                    ui.add_space(10.0);
+                    ui.radio_value(&mut self.s.close_action, v.to_string(), label);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(28.0);
+                ui.label(RichText::new("Minimize and system tray keep sessions running. To really quit, use Quit from the tray icon's menu.").size(12.5).color(TEXT_DIM));
+            });
+        }
         ui.add_space(4.0);
 
         Self::opt_heading(ui, "UPDATES");
@@ -613,24 +616,26 @@ impl App {
         });
         ui.add_space(8.0);
         Self::opt_check(ui, &mut self.s.flash_taskbar, "Flash the taskbar when a session needs attention", "Flash the taskbar button a few times when a session needs attention and the window isn't focused.");
-        Self::opt_check(ui, &mut self.s.taskbar_progress, "Show progress on the taskbar while working", "Show an animated progress bar on the taskbar button while any session or script is working.");
-        Self::opt_check(ui, &mut self.s.badge_count, "Show attention count on the taskbar badge", "Show the number of sessions needing attention on the taskbar badge instead of a single mark.");
-        for (label, value, default) in [("Badge color", 0usize, [0xe5u8, 0x14, 0x14]), ("Badge text color", 1, [0xff, 0xff, 0xff])] {
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                ui.allocate_ui_with_layout(Vec2::new(130.0, 26.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.set_min_width(130.0);
-                    ui.label(RichText::new(label).color(TEXT));
+        if winsys::HAS_TASKBAR_EXTRAS {
+            Self::opt_check(ui, &mut self.s.taskbar_progress, "Show progress on the taskbar while working", "Show an animated progress bar on the taskbar button while any session or script is working.");
+            Self::opt_check(ui, &mut self.s.badge_count, "Show attention count on the taskbar badge", "Show the number of sessions needing attention on the taskbar badge instead of a single mark.");
+            for (label, value, default) in [("Badge color", 0usize, [0xe5u8, 0x14, 0x14]), ("Badge text color", 1, [0xff, 0xff, 0xff])] {
+                ui.horizontal(|ui| {
+                    ui.add_space(28.0);
+                    ui.allocate_ui_with_layout(Vec2::new(130.0, 26.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_min_width(130.0);
+                        ui.label(RichText::new(label).color(TEXT));
+                    });
+                    let v = if value == 0 { &mut self.s.badge_color } else { &mut self.s.badge_text_color };
+                    if crate::color_picker::color_button(ui, v).changed() {
+                        self.last_badge = None;
+                    }
+                    if ui.add_enabled(*v != default, egui::Button::new("Reset")).clicked() {
+                        *v = default;
+                        self.last_badge = None;
+                    }
                 });
-                let v = if value == 0 { &mut self.s.badge_color } else { &mut self.s.badge_text_color };
-                if crate::color_picker::color_button(ui, v).changed() {
-                    self.last_badge = None;
-                }
-                if ui.add_enabled(*v != default, egui::Button::new("Reset")).clicked() {
-                    *v = default;
-                    self.last_badge = None;
-                }
-            });
+            }
         }
 
         Self::opt_heading(ui, "DIAGNOSTICS");
@@ -640,7 +645,7 @@ impl App {
             if ui.button("Open log folder").clicked() {
                 let d = crate::dlog::dir();
                 let _ = std::fs::create_dir_all(&d);
-                let _ = std::process::Command::new("explorer.exe").arg(&d).spawn();
+                let _ = crate::platform::open_path(&d);
             }
         });
 
@@ -666,7 +671,7 @@ impl App {
         });
 
         Self::opt_heading(ui, "LINKS");
-        ui.label(RichText::new("Click a URL or a file path (with :line) in the terminal to open it. A `! command` line, or a script file (.ps1, .bat, .cmd, .py, .sh…), runs on Ctrl+click.").size(12.5).color(TEXT_DIM));
+        ui.label(RichText::new("Click a URL or a file path (with :line) in the terminal to open it. A `! command` line, or a script file (.sh, .py, .ps1…), runs on Ctrl+click.").size(12.5).color(TEXT_DIM));
         ui.horizontal(|ui| {
             ui.label("Run `! command` links in");
             let opts = [
@@ -683,8 +688,8 @@ impl App {
                 });
             });
         });
-        ui.checkbox(&mut self.s.command_link_admin, "Run them as admin (always an external window, after a UAC prompt)")
-            .on_hover_text("Windows can't run an elevated process inside the app's terminal, so admin commands open in their own window.");
+        ui.checkbox(&mut self.s.command_link_admin, if cfg!(windows) { "Run them as admin (always an external window, after a UAC prompt)" } else { "Run them as root with sudo (always an external window)" })
+            .on_hover_text(if cfg!(windows) { "Windows can't run an elevated process inside the app's terminal, so admin commands open in their own window." } else { "Commands that need root open in a terminal window of their own, where sudo asks for your password." });
         if self.s.command_link_target == COMMAND_TARGET_CURRENT && !self.s.command_link_admin {
             ui.label(RichText::new("Claude Code and Codex run it as !command (the output joins the conversation); a shell session just runs it. Other agents get a new shell session.").size(12.0).color(TEXT_FAINT));
         }
@@ -701,9 +706,9 @@ impl App {
         if self.s.editor == "custom" {
             ui.horizontal(|ui| {
                 ui.label("Command");
-                ui.add(egui::TextEdit::singleline(&mut self.s.editor_custom).hint_text("notepad++ -n{line} \"{file}\"").desired_width(420.0).font(egui::TextStyle::Monospace));
+                ui.add(egui::TextEdit::singleline(&mut self.s.editor_custom).hint_text(if cfg!(windows) { "notepad++ -n{line} \"{file}\"" } else { "kate -l {line} \"{file}\"" }).desired_width(420.0).font(egui::TextStyle::Monospace));
             });
-            ui.label(RichText::new("{file}, {line} and {col} are replaced; it runs through cmd.").size(12.0).color(TEXT_FAINT));
+            ui.label(RichText::new("{file}, {line} and {col} are replaced; it runs through the system shell.").size(12.0).color(TEXT_FAINT));
         }
 
         Self::opt_heading(ui, "SESSIONS");
@@ -718,7 +723,7 @@ impl App {
         ui.checkbox(&mut self.s.reopen_sessions, "Keep sessions in the list after restart (resume on click)");
         ui.add_enabled(self.s.reopen_sessions, egui::Checkbox::new(&mut self.s.open_last_session, "Open the last session at start-up"));
         ui.add_enabled(self.s.reopen_sessions, egui::Checkbox::new(&mut self.s.import_claude_sessions, "List Claude sessions started in other apps (checked at start-up)"));
-        ui.label(RichText::new("Conversations from the Claude CLI, Claude's desktop app or other terminals (~\\.claude\\projects) are added to their folder's project; new folders are added as projects on Home.").size(12.0).color(TEXT_FAINT));
+        ui.label(RichText::new("Conversations from the Claude CLI, Claude's desktop app or other terminals (~/.claude/projects) are added to their folder's project; new folders are added as projects on Home.").size(12.0).color(TEXT_FAINT));
         ui.horizontal(|ui| {
             ui.label("Keep the last");
             ui.add(egui::DragValue::new(&mut self.s.keep_sessions).range(0..=500).speed(0.2));
@@ -828,8 +833,8 @@ impl App {
             mb if mb % 1024 == 0 => format!(" (up to {} GB)", mb / 1024),
             mb => format!(" (up to {mb} MB)"),
         };
-        ui.label(RichText::new(format!("Pasted images are kept in {} {days}{size}. Settings, hook events and logs live in %APPDATA%\\AI Terminal and %LOCALAPPDATA%\\AI_Terminal.", images::paste_dir().display())).size(12.5).color(TEXT_FAINT));
+        ui.label(RichText::new(format!("Pasted images are kept in {} {days}{size}. Settings, hook events and logs live in {} and {}.", images::paste_dir().display(), crate::platform::config_dir().display(), crate::platform::state_dir().display())).size(12.5).color(TEXT_FAINT));
         ui.add_space(8.0);
-        ui.label(RichText::new("Built with Rust and egui; the terminal is alacritty_terminal on ConPTY.").size(12.5).color(TEXT_FAINT));
+        ui.label(RichText::new("Built with Rust and egui; the terminal is alacritty_terminal.").size(12.5).color(TEXT_FAINT));
     }
 }

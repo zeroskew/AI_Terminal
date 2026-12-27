@@ -49,10 +49,18 @@ fn model_key_for(path: &Path, common: bool) -> String {
 }
 
 /// File types the palette lists.
-const KINDS: [&str; 4] = ["ps1", "cmd", "bat", "py"];
+#[cfg(windows)]
+pub(super) const KINDS: [&str; 4] = ["ps1", "cmd", "bat", "py"];
+#[cfg(not(windows))]
+pub(super) const KINDS: [&str; 3] = ["sh", "py", "ps1"];
 
-/// `<exe folder>\scripts_common`: scripts listed in every project.
+/// `<exe folder>\scripts_common`: scripts listed in every project. On Linux only when that folder
+/// is there, else one next to the settings (the program may be in a folder only root can write).
 pub(super) fn common_dir() -> PathBuf {
+    if cfg!(not(windows)) {
+        let beside = crate::update::target_exe().and_then(|p| Some(p.parent()?.join("scripts_common"))).filter(|d| d.is_dir());
+        return beside.unwrap_or_else(|| crate::platform::config_dir().join("scripts_common"));
+    }
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("scripts_common"))).unwrap_or_else(|| PathBuf::from("scripts_common"))
 }
 
@@ -243,9 +251,9 @@ impl App {
         self.s.script_models.get(&sc.model_key()).filter(|m| !m.model.is_empty()).cloned()
     }
 
-    /// pwsh if it's installed, else Windows PowerShell.
+    /// pwsh if it's installed, else Windows PowerShell (which Linux doesn't have).
     pub(super) fn pwsh(&self) -> String {
-        self.profiles.iter().find(|p| p.name == "pwsh").map(|p| p.program.clone()).unwrap_or_else(|| "powershell.exe".into())
+        self.profiles.iter().find(|p| p.name == "pwsh").map(|p| p.program.clone()).unwrap_or_else(|| if cfg!(windows) { "powershell.exe" } else { "pwsh" }.into())
     }
 
     /// Runs a program hidden, with its output in a panel at the bottom right. `agent`: an
@@ -615,7 +623,7 @@ impl App {
                     let dir = project_dir(&cur);
                     if ui.button("Open folder").on_hover_text(format!("This project's scripts: {}", dir.display())).clicked() {
                         let _ = std::fs::create_dir_all(&dir);
-                        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                        let _ = crate::platform::open_path(&dir);
                     }
                     if ui.button("Refresh").clicked() {
                         self.refresh_scripts();
@@ -648,7 +656,7 @@ impl App {
             if here.is_empty() && !self.scripts.is_empty() {
                 ui.label(RichText::new(format!("No scripts for {project}. The common ones are switched off here or limited to other projects (Edit scripts…).")).color(TEXT_FAINT));
             } else if self.scripts.is_empty() {
-                ui.label(RichText::new(format!("No scripts yet. Put .ps1, .cmd, .bat or .py files in {project}'s scripts folder (Open folder) or in the common folder for every project, or ask an agent to write one (Edit scripts… > Copy prompt).")).color(TEXT_FAINT));
+                ui.label(RichText::new(format!("No scripts yet. Put {} files in {project}'s scripts folder (Open folder) or in the common folder for every project, or ask an agent to write one (Edit scripts… > Copy prompt).", if cfg!(windows) { ".ps1, .cmd, .bat or .py" } else { ".sh, .py or .ps1" })).color(TEXT_FAINT));
             }
             super::snippets::palette_scroll(ui, shown.len()).show_hinted(ui, |ui| {
                 for i in shown {
@@ -708,7 +716,8 @@ fn script_command(sc: &Script, pwsh: String) -> (String, Vec<String>) {
     let path = sc.path.display().to_string();
     match sc.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
         "ps1" => (pwsh, ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &path].map(String::from).to_vec()),
-        "py" => ("python.exe".into(), vec!["-u".into(), path]),
+        "sh" => ("bash".into(), vec![path]),
+        "py" => (if cfg!(windows) { "python.exe" } else { "python3" }.into(), vec!["-u".into(), path]),
         _ => (std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()), vec!["/c".into(), path]),
     }
 }
@@ -790,16 +799,14 @@ const FADE_OUT: Duration = Duration::from_millis(150);
 
 /// Output kept per run (older output is dropped).
 const MAX_OUT: usize = 512 * 1024;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl ScriptRun {
     fn start(ctx: &egui::Context, name: String, program: String, args: Vec<String>, cwd: PathBuf, agent: Option<Kind>, env: Vec<(String, String)>) -> std::io::Result<Self> {
         use std::io::Read;
-        use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let mut child = Command::new(&program)
-            .args(&args)
+        let mut cmd = Command::new(&program);
+        cmd.args(&args)
             .current_dir(&cwd)
             .env("PYTHONIOENCODING", "utf-8")
             .env("NO_COLOR", "1")
@@ -807,9 +814,11 @@ impl ScriptRun {
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
+            .stderr(Stdio::piped());
+        // Its own process group, so Stop can end everything it started.
+        #[cfg(not(windows))]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut child = crate::platform::no_window(&mut cmd).spawn()?;
         let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let pipes: [Option<Box<dyn Read + Send>>; 2] = [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
         for mut pipe in pipes.into_iter().flatten() {
@@ -893,18 +902,23 @@ impl ScriptRun {
         use std::io::Write;
         let line = std::mem::take(&mut self.input);
         if let Some(w) = &mut self.stdin {
-            let _ = w.write_all(format!("{line}\r\n").as_bytes()).and_then(|_| w.flush());
+            let _ = w.write_all(format!("{line}{}", if cfg!(windows) { "\r\n" } else { "\n" }).as_bytes()).and_then(|_| w.flush());
         }
         self.out.lock().unwrap().extend_from_slice(format!("> {line}\n").as_bytes());
     }
 
     /// Ends the script and everything it started.
     fn stop(&mut self) {
-        use std::os::windows::process::CommandExt;
         if self.exit.is_some() || self.child.try_wait().ok().flatten().is_some() {
             return;
         }
-        let _ = std::process::Command::new("taskkill.exe").args(["/T", "/F", "/PID", &self.child.id().to_string()]).creation_flags(CREATE_NO_WINDOW).status();
+        #[cfg(windows)]
+        let _ = crate::platform::no_window(std::process::Command::new("taskkill.exe").args(["/T", "/F", "/PID", &self.child.id().to_string()])).status();
+        // SAFETY: the child leads its own process group and hasn't been waited for, so the id is still its.
+        #[cfg(not(windows))]
+        unsafe {
+            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.exit = Some(-1);
@@ -1178,6 +1192,21 @@ fn model_picker(ui: &mut Ui, i: usize, catalog: &agents::Catalog, models: &mut s
 }
 
 /// A starter request for an agent to write a script (Options > Scripts > Copy prompt).
+#[cfg(not(windows))]
+fn agent_prompt(dir: &Path, common: &Path) -> String {
+    format!(
+        "Write a script for AI Terminal's Scripts palette and save it in {} (this project's scripts; a script every project should list goes in {} instead). Make it a .sh file (run with bash) unless I ask otherwise; .py also works. \
+The file name, without the extension, is the name shown in the palette. Start the file with a one-line comment describing what it does (after the #! line): it's shown as the description. \
+It runs hidden in the current project's folder, with its output shown in a small panel that also has a text box for answers, so it can ask questions. There is no terminal: `read -p` doesn't show its prompt, so echo the question first, and treat end of input as cancel. For git commands, export GIT_PAGER=cat. \
+If it needs an LLM, call `claude -p --model haiku --tools '' --strict-mcp-config --no-session-persistence --system-prompt \"...\"` with only the input it needs, to keep it cheap. The model can be picked per script in the app: when set, it's in $AI_TERMINAL_CLI ('claude', 'codex' or 'antigravity') and $AI_TERMINAL_MODEL; use them when present. For codex: `codex exec -m <model> --skip-git-repo-check --sandbox read-only --output-last-message <file> -` with the prompt on stdin, then read the file. For antigravity: `agy --model <model> --disable-slash-commands --input-format stream-json --output-format stream-json -p \"\"` with one line on stdin, `{{\"event\":\"user\",\"message\":{{\"content\":\"<prompt>\"}}}}` (build it with a JSON tool); the answer is in result.response of the output line whose event is \"result\". \
+The script should: ",
+        dir.display(),
+        common.display()
+    )
+}
+
+/// A starter request for an agent to write a script (Options > Scripts > Copy prompt).
+#[cfg(windows)]
 fn agent_prompt(dir: &Path, common: &Path) -> String {
     format!(
         "Write a script for AI Terminal's Scripts palette and save it in {} (this project's scripts; a script every project should list goes in {} instead). Make it a .ps1 file unless I ask otherwise; .cmd, .bat and .py also work. \
@@ -1195,6 +1224,7 @@ fn template(ext: &str) -> String {
     match ext {
         "cmd" | "bat" => "@echo off\nREM What this script does\n".into(),
         "ps1" => "# What this script does\n$env:GIT_PAGER = 'cat'\n".into(),
+        "sh" => "#!/usr/bin/env bash\n# What this script does\nset -e\nexport GIT_PAGER=cat\n".into(),
         _ => "# What this script does\n".into(),
     }
 }
@@ -1451,7 +1481,7 @@ impl App {
         }
         if let Some(dir) = open_dir {
             let _ = std::fs::create_dir_all(&dir);
-            let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+            let _ = crate::platform::open_path(&dir);
         }
         if let Some(common) = add {
             let taken = |n: &str| self.script_drafts.iter().any(|d| d.common == common && d.name.eq_ignore_ascii_case(n));
@@ -1476,7 +1506,10 @@ mod tests {
         assert!(!a.dirty());
         assert_eq!(std::fs::read_to_string(dir.join("One.cmd")).unwrap(), "@echo off\r\necho 1\r\n");
         // Same name as an existing file.
+        #[cfg(windows)]
         assert!(new("one", "cmd", "").save_in(&dir).is_err());
+        #[cfg(not(windows))]
+        assert!(new("One", "cmd", "").save_in(&dir).is_err());
         assert!(new("bad:name", "ps1", "").save_in(&dir).is_err());
         // Rename, then a case-only rename.
         a.name = "Two".into();
@@ -1489,6 +1522,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn script_keys() {
         let p = std::path::Path::new(r"X:\Proj\scripts\Push It.cmd");
@@ -1511,7 +1545,10 @@ mod tests {
     fn runs_in_background_with_input() {
         let dir = std::env::temp_dir().join(format!("ai_terminal_run_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("Ask.ps1");
+        let path = dir.join(if cfg!(windows) { "Ask.ps1" } else { "Ask.sh" });
+        #[cfg(not(windows))]
+        std::fs::write(&path, "echo 'Name?'\nread -r a || exit 3\necho \"hi $a\"\n").unwrap();
+        #[cfg(windows)]
         std::fs::write(&path, "Write-Host 'Name?'
 $a = Read-Host
 if ($null -eq $a) { exit 3 }
@@ -1533,6 +1570,26 @@ exit 0
         assert!(r.text().contains("hi Bob"), "{}", r.text());
         drop(r);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn stop_ends_what_it_started() {
+        let args = vec!["-c".into(), "sleep 300 & echo $!; wait".into()];
+        let mut r = super::ScriptRun::start(&egui::Context::default(), "s".into(), "bash".into(), args, std::env::temp_dir(), None, Vec::new()).unwrap();
+        let t0 = std::time::Instant::now();
+        while !r.text().contains('\n') {
+            assert!(t0.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let pid = r.text().trim().to_string();
+        r.stop();
+        // Gone, or a zombie nobody has collected yet.
+        let running = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z"));
+        while running() {
+            assert!(t0.elapsed().as_secs() < 30, "{pid} still runs");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]

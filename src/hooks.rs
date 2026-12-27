@@ -18,7 +18,7 @@ use std::path::PathBuf;
 pub const ENV_KEY: &str = "AI_TERMINAL_SESSION";
 
 pub fn events_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("AI_Terminal").join("events")
+    crate::platform::state_dir().join("events")
 }
 
 /// `ai_terminal.exe --hook <event>`: record the event for the session and exit.
@@ -186,7 +186,7 @@ fn record_plan_usage(session_id: &str, rl: &serde_json::Value) {
 /// The statusLine command a project's or the user's own settings define, if any (so ours can
 /// run it and keep showing its output inside Claude Code).
 fn own_statusline(cwd: &str) -> Option<String> {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let home = crate::platform::home();
     let mut files: Vec<PathBuf> = Vec::new();
     if !cwd.is_empty() {
         let c = PathBuf::from(cwd).join(".claude");
@@ -227,14 +227,9 @@ pub fn statusline_main() -> ! {
     let cwd = v["workspace"]["current_dir"].as_str().or(v["cwd"].as_str()).unwrap_or_default().to_string();
     if let Some(cmd) = own_statusline(&cwd) {
         use std::io::Write;
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let child = std::process::Command::new("cmd.exe")
-            .arg("/c")
-            .raw_arg(&cmd)
+        let child = crate::platform::shell_command(&cmd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
             .spawn();
         if let Ok(mut c) = child {
             if let Some(mut si) = c.stdin.take() {

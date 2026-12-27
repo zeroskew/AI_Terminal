@@ -147,10 +147,10 @@ impl App {
                 let mut footer_ui = ui.new_child(egui::UiBuilder::new().max_rect(footer).layout(Layout::right_to_left(Align::Center)));
                 footer_ui.scope(|ui| {
                     if ui.button("Open").on_hover_text("Open in the default image viewer").clicked() {
-                        let _ = std::process::Command::new("explorer.exe").arg(&path).spawn();
+                        let _ = crate::platform::open_path(&path);
                     }
                     if ui.button("Show in folder").clicked() {
-                        let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
+                        let _ = crate::platform::reveal(&path);
                     }
                     if ui.button("Copy image").clicked() {
                         copy_image = true;
@@ -181,7 +181,7 @@ impl App {
             let res = image::open(&path).map_err(|e| e.to_string()).and_then(|img| {
                 let rgba = img.to_rgba8();
                 let data = arboard::ImageData { width: rgba.width() as usize, height: rgba.height() as usize, bytes: std::borrow::Cow::Owned(rgba.into_raw()) };
-                arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| e.to_string())
+                crate::platform::with_clipboard(|c| c.set_image(data).map_err(|e| e.to_string()))
             });
             match res {
                 Ok(()) => self.toast("Image copied".into(), GREEN, ctx),

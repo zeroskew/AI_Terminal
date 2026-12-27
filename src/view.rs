@@ -473,7 +473,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 g.extend(z.iter());
             }
             let rect = cell_rect(r, c, w);
-            // Color emoji (🟢 ✅ …) are drawn from a Direct2D rendering of Segoe UI Emoji,
+            // Color emoji (🟢 ✅ …) are drawn from a bitmap (see emoji.rs),
             // since egui only has monochrome outlines.
             if crate::emoji::is_emoji(cell.c, cell.extra.as_deref()) {
                 let ppp = ui.ctx().pixels_per_point();
@@ -638,16 +638,16 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
                 let exe = resolved.as_ref().and_then(|p| p.extension()).is_some_and(|e| e.eq_ignore_ascii_case("exe"));
                 let tip = match &f.link {
                     crate::links::Link::Url(u) => format!("Click to open in the browser: {u}"),
-                    crate::links::Link::File { .. } if is_dir => "Click to open in Explorer".to_string(),
+                    crate::links::Link::File { .. } if is_dir => "Click to open the folder".to_string(),
                     crate::links::Link::File { line, .. } => {
                         let at = line.map(|l| format!(" at line {l}")).unwrap_or_default();
                         match run {
                             Some(_) => format!("Click to open in the editor{at} (does not run it)
 Ctrl+click to run it"),
-                            None if exe => "Click to show in Explorer
+                            None if exe => "Click to show in its folder
 Ctrl+click to run it".to_string(),
                             None if binary => "Click to open in the associated app
-Ctrl+click to show in Explorer".to_string(),
+Ctrl+click to show in its folder".to_string(),
                             None => format!("Click to open in the associated app
 Ctrl+click to open in the editor{at}"),
                         }

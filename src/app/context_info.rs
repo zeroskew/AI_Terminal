@@ -50,15 +50,14 @@ pub(super) fn details(c: &crate::cost::Summary, plan: Option<Option<crate::hooks
 
 /// Runs `/context` for a Claude conversation without touching it; the report is markdown.
 fn run_context(program: String, pre: Vec<String>, cwd: PathBuf, agent_id: String, model: Option<String>) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = std::process::Command::new(&program);
     cmd.args(&pre).args(["-p", "/context", "--resume", &agent_id, "--fork-session", "--no-session-persistence"]);
     if let Some(m) = &model {
         cmd.args(["--model", m]);
     }
     // Not reported as the session's own hook events.
-    cmd.env_remove(crate::hooks::ENV_KEY).current_dir(&cwd).creation_flags(CREATE_NO_WINDOW).stdin(std::process::Stdio::null());
+    cmd.env_remove(crate::hooks::ENV_KEY).current_dir(&cwd).stdin(std::process::Stdio::null());
+    crate::platform::no_window(&mut cmd);
     let out = cmd.output().map_err(|e| format!("Couldn't run Claude Code: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() && !text.is_empty() {

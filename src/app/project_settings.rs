@@ -23,7 +23,7 @@ pub(super) struct ProjectDraft {
 /// Where project images are copied, so they survive the original being moved or cleaned up
 /// (a pasted screenshot, say).
 fn image_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("AI Terminal").join("project_images")
+    crate::platform::config_dir().join("project_images")
 }
 
 /// A copy we made (and so may delete), as opposed to a file elsewhere.
@@ -99,8 +99,8 @@ impl App {
             ui.label(RichText::new("Project settings").family(bold()).size(17.0).color(TEXT));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(d.path.display().to_string()).size(12.0).color(TEXT_FAINT));
-                if ui.add(egui::Link::new(RichText::new("Open folder").size(12.0).color(ACCENT_HI))).on_hover_text("Open in Explorer").clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg(&d.path).spawn();
+                if ui.add(egui::Link::new(RichText::new("Open folder").size(12.0).color(ACCENT_HI))).on_hover_text(format!("Open in {}", crate::platform::FILE_MANAGER)).clicked() {
+                    let _ = crate::platform::open_path(&d.path);
                 }
             });
 

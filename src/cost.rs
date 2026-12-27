@@ -27,7 +27,7 @@ struct Provider {
 fn pricing() -> &'static HashMap<String, Provider> {
     static P: OnceLock<HashMap<String, Provider>> = OnceLock::new();
     P.get_or_init(|| {
-        let user = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("AI Terminal").join("pricing.json")).and_then(|p| std::fs::read_to_string(p).ok());
+        let user = std::fs::read_to_string(crate::platform::config_dir().join("pricing.json")).ok();
         let text = user.unwrap_or_else(|| include_str!("../assets/pricing.json").to_string());
         parse(&text).unwrap_or_else(|| parse(include_str!("../assets/pricing.json")).unwrap_or_default())
     })

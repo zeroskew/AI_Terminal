@@ -1,8 +1,11 @@
 //! Windows integration for Options > General: the tray icon (minimize / close to tray, toast
 //! notifications through it), launch at sign-in, the taskbar badge (overlay icon), the
-//! notification sound, and the memory reading used by Session management.
+//! notification sound, and the memory reading used by Session management. The Linux versions are
+//! in winsys_linux.rs.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Set by the tray's Quit, so the close request that follows really closes.
@@ -30,6 +33,15 @@ fn push(e: TrayEvent) {
         c.request_repaint();
     }
 }
+
+/// Whether the app can hide in a tray icon.
+pub const HAS_TRAY: bool = cfg!(windows);
+/// Whether the taskbar button can show a badge and progress.
+pub const HAS_TASKBAR_EXTRAS: bool = cfg!(windows);
+
+#[cfg(not(windows))]
+#[path = "winsys_linux.rs"]
+mod imp;
 
 #[cfg(windows)]
 mod imp {
@@ -531,7 +543,6 @@ mod imp {
     }
 }
 
-#[cfg(windows)]
 pub use imp::*;
 
 /// The badge image: a filled circle in `bg`, with `count` in `fg` (no number when None).

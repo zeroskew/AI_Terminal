@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("AI_Terminal").join("logs")
+    crate::platform::state_dir().join("logs")
 }
 
 pub fn write(msg: &str) {

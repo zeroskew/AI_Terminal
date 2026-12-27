@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::agents::{AgentSpec, Kind};
+use crate::platform::home;
 use crate::session::{extra_agent_dirs, refresh_path};
 
 /// How a copy was installed, which decides how it's removed.
@@ -19,6 +20,7 @@ pub enum Method {
     /// The Antigravity CLI installer (`%LOCALAPPDATA%\agy\bin`, added to the user PATH).
     AgyNative,
     /// Bundled with a Microsoft Store app (the Codex app): removed with the app.
+    #[cfg_attr(not(windows), allow(dead_code))]
     StoreApp,
     /// Something else; the user removes it.
     Manual,
@@ -43,7 +45,32 @@ impl Installation {
         }
     }
 
+    /// The commands (bash) that remove this copy (None: it can't be removed from here).
+    #[cfg(not(windows))]
+    pub fn uninstall_command(&self) -> Option<String> {
+        let q = |p: &Path| crate::platform::sh_quote(&p.display().to_string());
+        Some(match self.method {
+            Method::Npm(p) => {
+                // <prefix>/lib/node_modules/<package>/…: the same prefix npm installed it with.
+                let real = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+                let prefix = real.ancestors().find(|a| a.ends_with("lib/node_modules")).and_then(|a| a.parent()?.parent());
+                match prefix {
+                    Some(dir) => format!("npm uninstall -g --prefix {} {p}\n", q(dir)),
+                    None => format!("npm uninstall -g {p}\n"),
+                }
+            }
+            Method::Uv(t) => format!("uv tool uninstall {t}\n"),
+            Method::ClaudeNative => {
+                let data = home()?.join(".local/share/claude");
+                format!("set -e\nrm -f -- {}\nrm -rf -- {}\necho 'Removed. Settings and conversations in ~/.claude are kept.'\n", q(&self.path), q(&data))
+            }
+            Method::AgyNative => format!("set -e\nrm -f -- {}\necho 'Removed.'\n", q(&self.path)),
+            Method::StoreApp | Method::Manual => return None,
+        })
+    }
+
     /// The PowerShell commands that remove this copy (None: it can't be removed from here).
+    #[cfg(windows)]
     pub fn uninstall_command(&self) -> Option<String> {
         let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
         let head = "$ErrorActionPreference = 'Stop'\n";
@@ -78,6 +105,7 @@ impl Installation {
 
 /// Removes `dir` from the user PATH in the registry, keeping it REG_EXPAND_SZ (unlike
 /// [Environment]::SetEnvironmentVariable, which would stop %VAR% entries expanding).
+#[cfg(windows)]
 fn remove_from_user_path(dir: &Path) -> String {
     let d = dir.display().to_string().trim_end_matches('\\').replace('\'', "''");
     format!(
@@ -90,16 +118,25 @@ if ($new -ne $raw) {{ Set-ItemProperty -Path 'HKCU:\Environment' -Name Path -Val
     )
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(PathBuf::from)
-}
-
+#[cfg(windows)]
 fn norm(p: &Path) -> String {
-    p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()
+    crate::platform::path_key(&p.to_string_lossy())
 }
 
+#[cfg(windows)]
 fn under(p: &Path, dir: &Path) -> bool {
     norm(p).starts_with(&(norm(dir) + "\\"))
+}
+
+/// The script that installs an agent (PowerShell; bash on Linux).
+pub fn install_script(spec: &AgentSpec) -> String {
+    if cfg!(windows) {
+        return format!("$ErrorActionPreference = 'Stop'\n{}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n", spec.install);
+    }
+    // A distribution's npm installs into /usr, which needs root: use ~/.local then (its bin
+    // folder is on PATH, or `extra_agent_dirs` finds it).
+    let npm = "npm() {\n  local p; p=$(command npm prefix -g)\n  if [ -w \"$p/lib/node_modules\" ] || { [ ! -e \"$p/lib/node_modules\" ] && [ -w \"$p/lib\" ]; }; then command npm \"$@\"; else command npm \"$@\" --prefix \"$HOME/.local\"; fi\n}\n";
+    format!("set -eo pipefail\n{}{}\n", if spec.npm.is_some() && spec.install.starts_with("npm ") { npm } else { "" }, spec.install)
 }
 
 /// Every copy of every agent in [`crate::agents::AGENTS`].
@@ -109,6 +146,41 @@ pub fn find_all() -> Vec<Installation> {
     crate::agents::AGENTS.iter().flat_map(|s| find(s, &path)).collect()
 }
 
+#[cfg(not(windows))]
+fn find(spec: &AgentSpec, path: &[PathBuf]) -> Vec<Installation> {
+    let mut v: Vec<Installation> = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let local_bin = home().map(|h| h.join(".local/bin"));
+    for p in path.iter().map(|d| d.join(spec.exe)).chain(extra_agent_dirs(spec.exe)).filter(|p| crate::platform::is_executable(p)) {
+        // What it links to tells how it was installed; the same copy can be on PATH twice
+        // (/bin is /usr/bin on Fedora and Arch).
+        let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if seen.contains(&real) {
+            continue;
+        }
+        let method = method_of(spec, &real, p.parent().is_some() && p.parent() == local_bin.as_deref());
+        seen.push(real);
+        v.push(Installation { kind: spec.kind, path: p, method });
+    }
+    v
+}
+
+/// How the copy whose command leads to `real` was installed. Those under /usr are left to the
+/// distribution's package manager.
+#[cfg(not(windows))]
+fn method_of(spec: &AgentSpec, real: &Path, in_local_bin: bool) -> Method {
+    let has = |part: String| real.to_string_lossy().contains(&part);
+    match (spec.npm, spec.uv) {
+        _ if real.starts_with("/usr") && !real.starts_with("/usr/local") => Method::Manual,
+        (Some(pkg), _) if has(format!("/lib/node_modules/{pkg}/")) => Method::Npm(pkg),
+        (_, Some(t)) if has(format!("/uv/tools/{t}/")) => Method::Uv(t),
+        _ if spec.kind == Kind::Claude && in_local_bin && has("/.local/share/claude/".into()) => Method::ClaudeNative,
+        _ if spec.kind == Kind::Antigravity && in_local_bin => Method::AgyNative,
+        _ => Method::Manual,
+    }
+}
+
+#[cfg(windows)]
 fn find(spec: &AgentSpec, path: &[PathBuf]) -> Vec<Installation> {
     let mut v: Vec<Installation> = Vec::new();
     let mut add = |path: PathBuf, method: Method| {
@@ -156,6 +228,7 @@ fn find(spec: &AgentSpec, path: &[PathBuf]) -> Vec<Installation> {
 }
 
 /// `-EncodedCommand` text: the script as base64 UTF-16LE (no quoting issues).
+#[cfg(windows)]
 pub fn encode_ps(script: &str) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
@@ -177,6 +250,7 @@ pub fn encode_ps(script: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn base64_utf16() {
         // "a" -> 61 00 -> YQA=
@@ -185,6 +259,30 @@ mod tests {
         assert_eq!(encode_ps("abc"), "YQBiAGMA");
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn how_a_copy_was_installed() {
+        let spec = |k: Kind| crate::agents::AGENTS.iter().find(|s| s.kind == k).unwrap();
+        let m = |k: Kind, p: &str, local: bool| method_of(spec(k), Path::new(p), local);
+        assert_eq!(m(Kind::Codex, "/home/me/.local/lib/node_modules/@openai/codex/bin/codex.js", true), Method::Npm("@openai/codex"));
+        assert_eq!(m(Kind::Codex, "/usr/lib/node_modules/@openai/codex/bin/codex.js", false), Method::Manual);
+        assert_eq!(m(Kind::Claude, "/home/me/.local/share/claude/versions/2.1.0", true), Method::ClaudeNative);
+        assert_eq!(m(Kind::Claude, "/opt/claude/claude", false), Method::Manual);
+        assert_eq!(m(Kind::Kimi, "/home/me/.local/share/uv/tools/kimi-cli/bin/kimi", true), Method::Uv("kimi-cli"));
+        assert_eq!(m(Kind::Antigravity, "/home/me/.local/bin/agy", true), Method::AgyNative);
+        let npm = Installation { kind: Kind::Codex, path: "/h/.local/lib/node_modules/@openai/codex/bin/codex.js".into(), method: Method::Npm("@openai/codex") };
+        assert_eq!(npm.uninstall_command().unwrap(), "npm uninstall -g --prefix '/h/.local' @openai/codex\n");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn install_scripts_parse() {
+        for s in crate::agents::AGENTS.iter() {
+            assert!(std::process::Command::new("bash").args(["-n", "-c", &install_script(s)]).status().unwrap().success(), "{}", s.name);
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn uninstall_commands() {
         let npm = Installation { kind: Kind::Codex, path: "C:\\n\\codex.cmd".into(), method: Method::Npm("@openai/codex") };

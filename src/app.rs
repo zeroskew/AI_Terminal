@@ -954,7 +954,7 @@ impl App {
         *agents::HOOK_SETTINGS.lock().unwrap() = crate::hooks::write_settings().map(|p| p.display().to_string());
         crate::hooks::watch(cc.egui_ctx.clone());
         if s.projects.is_empty() {
-            let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
+            let home = crate::platform::home_or_root();
             s.projects.push(Project { name: project_name(&home), path: home, collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None, quick_items: Vec::new() });
         }
         images::cleanup_async(s.paste_keep_days, s.paste_limit_bytes());
@@ -1032,7 +1032,7 @@ impl App {
             fav_last_pick: None,
             quick_edit: None,
             sidebar_rect: None,
-            script_new_ext: "ps1".into(),
+            script_new_ext: scripts::KINDS[0].into(),
             script_runs: Vec::new(),
             script_history: Vec::new(),
             agent_installs: None,
@@ -1466,7 +1466,7 @@ impl App {
             return self.toast("No shell found".into(), RED, ctx);
         };
         if target == COMMAND_TARGET_EXTERNAL {
-            self.open_external_shell(&shell, &project, Some(cmd), self.s.command_link_admin);
+            self.open_external_shell(ctx, &shell, &project, Some(cmd), self.s.command_link_admin);
             return;
         }
         let before = self.tabs.len();
@@ -1486,27 +1486,39 @@ impl App {
     /// Ctrl+V: files copied in Explorer paste as their paths; a bitmap is saved as PNG and
     /// pastes as its path (Claude Code attaches it); otherwise text (bracketed when multi-line).
     fn paste(&mut self, ctx: &egui::Context) {
-        let mut cb = match arboard::Clipboard::new() {
-            Ok(c) => c,
+        /// The first of these the clipboard has.
+        enum Content {
+            Files(Vec<PathBuf>),
+            Image(arboard::ImageData<'static>),
+            Text(String),
+            Nothing,
+        }
+        let content = crate::platform::with_clipboard(|cb| {
+            let files = cb.get().file_list().unwrap_or_default();
+            Ok(if !files.is_empty() {
+                Content::Files(files)
+            } else if let Ok(img) = cb.get_image() {
+                Content::Image(img)
+            } else {
+                cb.get_text().map_or(Content::Nothing, Content::Text)
+            })
+        });
+        let (text, images, kind): (String, Vec<PathBuf>, &str) = match content {
             Err(e) => return self.toast(format!("Clipboard unavailable: {e}"), RED, ctx),
-        };
-        let files = cb.get().file_list().unwrap_or_default();
-        let (text, images, kind): (String, Vec<PathBuf>, &str) = if !files.is_empty() {
-            let imgs = files.iter().filter(|p| images::is_image_path(p)).cloned().collect();
-            (files.iter().map(|p| images::quote(p)).collect::<Vec<_>>().join(" "), imgs, "files")
-        } else if let Ok(img) = cb.get_image() {
-            match images::save_clipboard_image(&img) {
+            Ok(Content::Files(files)) => {
+                let imgs = files.iter().filter(|p| images::is_image_path(p)).cloned().collect();
+                (files.iter().map(|p| images::quote(p)).collect::<Vec<_>>().join(" "), imgs, "files")
+            }
+            Ok(Content::Image(img)) => match images::save_clipboard_image(&img) {
                 Ok(p) => {
                     self.cache.forget(&p);
                     images::cleanup_async(self.s.paste_keep_days, self.s.paste_limit_bytes());
                     (images::quote(&p), vec![p], "image")
                 }
                 Err(e) => return self.toast(e, RED, ctx),
-            }
-        } else if let Ok(t) = cb.get_text() {
-            (t, Vec::new(), "text")
-        } else {
-            return;
+            },
+            Ok(Content::Text(t)) => (t, Vec::new(), "text"),
+            Ok(Content::Nothing) => return,
         };
         let Some(tab) = self.active_tab_mut() else { return };
         let bracketed = tab.sess.term.lock().mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
@@ -1704,7 +1716,7 @@ impl App {
 
         winsys::set_single_instance(ctx, self.s.single_instance);
         // Tray: needed for minimize / close to tray and for notifications.
-        let tray_window = self.s.minimize_to_tray || self.s.close_action == "tray";
+        let tray_window = winsys::HAS_TRAY && (self.s.minimize_to_tray || self.s.close_action == "tray");
         if tray_window || self.s.notifications {
             winsys::tray_show(ctx);
         } else {
@@ -1720,7 +1732,7 @@ impl App {
         }
         let quitting = winsys::QUITTING.load(std::sync::atomic::Ordering::Relaxed);
         // Closing the window: exit, minimize, or hide to the tray (Quit from the tray really exits).
-        let close_exits = quitting || self.s.close_action == "exit";
+        let close_exits = quitting || !winsys::HAS_TRAY || self.s.close_action == "exit";
         if !close_exits && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.s.close_action == "tray" {
@@ -1729,7 +1741,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
         }
-        if self.s.minimize_to_tray && !quitting && ctx.input(|i| i.viewport().minimized) == Some(true) && winsys::is_main_visible() {
+        if winsys::HAS_TRAY && self.s.minimize_to_tray && !quitting && ctx.input(|i| i.viewport().minimized) == Some(true) && winsys::is_main_visible() {
             winsys::hide_main();
         }
         // Really closing with work in flight: ask first.
@@ -2359,7 +2371,12 @@ fn utc_offset() -> i64 {
     }
     #[cfg(not(windows))]
     {
-        0
+        let now = now_secs() as libc::time_t;
+        // SAFETY: localtime_r only writes to the zeroed struct it's given.
+        unsafe {
+            let mut t: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&now, &mut t).is_null() { 0 } else { t.tm_gmtoff as i64 }
+        }
     }
 }
 
@@ -2394,7 +2411,7 @@ mod tests {
 }
 
 fn is_home_dir(p: &Path) -> bool {
-    std::env::var_os("USERPROFILE").is_some_and(|h| Path::new(&h) == p)
+    crate::platform::home().is_some_and(|h| h == p)
 }
 
 /// Short status shown at the right of a session row, with its colour: working / waiting for

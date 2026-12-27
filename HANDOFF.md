@@ -1,6 +1,6 @@
 # AI Terminal: handoff
 
-A Windows terminal app for Claude Code / Codex / shell sessions, terminal-only (no chat
+A Windows and Linux terminal app for Claude Code / Codex / shell sessions, terminal-only (no chat
 sessions), with pasted-image previews in the terminal. Rust +
 egui/eframe 0.37, ~9,500 lines in `src/`. The user (Dima) runs the installed build
 `dist\ai_terminal.exe` daily. Feature reference for users: `README.md`.
@@ -11,6 +11,7 @@ egui/eframe 0.37, ~9,500 lines in `src/`. The user (Dima) runs the installed bui
 build.cmd build                  dev build (VS 2022 env via vcvars64; plain cargo fails to link)
 build.cmd test                   25 unit tests (+1 ignored live cost check)
 dist.cmd                         release build, copied to dist\ (fails if dist\ai_terminal.exe is running)
+build.sh                         the same on Linux: release / install / package <tag> / test
 build.cmd run --example mkicon   regenerate the icon (tools\mkicon.rs → assets\)
 ```
 
@@ -65,6 +66,8 @@ build.cmd run --example mkicon   regenerate the icon (tools\mkicon.rs → assets
 | `update.rs` / `app/update_ui.rs` / `tools/relauncher.rs` | Self-update. build.rs stamps `AI_TERMINAL_VERSION` (UTC `YYYY.MM.DD-HHMM`; `--version` prints it; Publish release.ps1 tags `v<version>`) and compiles `tools/relauncher.rs` (std only), embedded with `include_bytes!`. A thread asks the GitHub API for the latest release, downloads `ai_terminal.zip` (WinHTTP) to `%LOCALAPPDATA%\AI_Terminal\update\` and unzips the exe (miniz_oxide). At exit (Restart now, or any quit) main.rs writes the relauncher to `%TEMP%\AI_Terminal\` and starts it: it waits until the exe this process was launched from is unlocked, swaps it (`.old` backup, restored on failure), optionally starts it again; log `relauncher.log` beside it. Auto checks (Options > General > Update automatically) are off for exes under a `target` folder |
 | `keys.rs` | Reassignable shortcuts (19 commands, stored as text overrides) |
 | `links.rs` | URL / file:line detection, open in browser / editor |
+| `platform.rs` | Windows / Linux differences outside the window: folders (`state_dir`, `config_dir`, `paste_dir`), hidden helper processes (`no_window`), open / reveal files, path comparison (`path_key`: case-insensitive on Windows only), the shared clipboard, the login shell's PATH |
+| `winsys_linux.rs`, `emoji_linux.rs` | The `imp` of winsys (notify-send, XDG autostart, single-instance socket, external terminals; `HAS_TRAY` / `HAS_TASKBAR_EXTRAS` hide what it lacks) and of emoji (Pango / Cairo through dlopen) on Linux |
 | `winsys.rs` | Tray icon + toast (Shell_NotifyIcon), Run-key autostart, taskbar overlay badge, memory reading, sound |
 | `fonts.rs` | CSS-style font list resolved against installed fonts by family name (default list in `fonts::DEFAULT_LIST`) |
 | `term_theme.rs`, `theme.rs`, `widgets.rs`, `titlebar.rs`, `dlog.rs` | Colors/presets, egui style, painted icons/buttons, dark DWM title bar, debug log |
@@ -125,3 +128,4 @@ build.cmd run --example mkicon   regenerate the icon (tools\mkicon.rs → assets
 - Settings: `%APPDATA%\AI Terminal\data\app.ron` (test: `AI Terminal Test`)
 - Runtime: `%LOCALAPPDATA%\AI_Terminal\` (events, hooks-*.json, mcp.json, logs)
 - Pasted images: `%TEMP%\AI_Terminal\paste\`
+- Linux: settings `~/.local/share/ai_terminal` (test: `ai_terminal_test`), runtime `~/.local/state/ai_terminal`, pasted images `~/.cache/ai_terminal/paste`

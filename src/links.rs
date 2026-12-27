@@ -20,17 +20,47 @@ pub struct Found {
     pub link: Link,
 }
 
+/// How an absolute path starts: a drive, or on Linux also `/` and `~/` (with a name after it).
+#[cfg(windows)]
+macro_rules! root {
+    () => {
+        r"[A-Za-z]:[\\/]"
+    };
+}
+#[cfg(windows)]
+macro_rules! unix_dir {
+    () => {
+        ""
+    };
+}
+#[cfg(not(windows))]
+macro_rules! root {
+    () => {
+        r"[A-Za-z]:[\\/]|~?/"
+    };
+}
+#[cfg(not(windows))]
+macro_rules! unix_dir {
+    () => {
+        r"|~?/(?:[\w.@+-]+/?)+"
+    };
+}
+
 fn re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
         regex::Regex::new(concat!(
             r#"(?P<url>https?://[^\s"'<>`\[\]{}|\\^]+)"#,
-            r#"|(?P<file>(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\w.-]+[\\/])(?:[\w.@+-]*[\\/])*[\w.@+-]*\.[A-Za-z0-9]{1,8})(?:[:(](?P<line>\d+)(?:[:,](?P<col>\d+))?\)?)?"#,
+            r#"|(?P<file>(?:"#,
+            root!(),
+            r#"|\.{1,2}[\\/]|[\w.-]+[\\/])(?:[\w.@+-]*[\\/])*[\w.@+-]*\.[A-Za-z0-9]{1,8})(?:[:(](?P<line>\d+)(?:[:,](?P<col>\d+))?\)?)?"#,
             // A bare domain with a common ending (not .app / .rs / ...: code like self.app).
             r#"|(?P<domain>\b(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+(?:com|org|net|io|dev|ai|co|gov|edu|info|xyz|me|tv|us|uk|ru|de|fr|jp|cn|ca|au)\b(?:/[^\s"'<>`\[\]{}|\\^]*)?)"#,
             // A folder: absolute or ./ ../ relative, or relative ending in a separator. After
             // `domain` so example.org/a stays a URL.
-            r#"|(?P<dir>(?:[A-Za-z]:[\\/]|\.{1,2}[\\/])(?:[\w.@+-]+[\\/]?)*|(?:[\w.-]+[\\/])+)"#,
+            r#"|(?P<dir>(?:[A-Za-z]:[\\/]|\.{1,2}[\\/])(?:[\w.@+-]+[\\/]?)*|(?:[\w.-]+[\\/])+"#,
+            unix_dir!(),
+            ")",
         ))
         .unwrap()
     })
@@ -99,15 +129,40 @@ pub fn find(text: &str) -> Vec<Found> {
     out
 }
 
+/// `path` with a leading `~/` as the home folder (Linux).
+pub fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix("~/").filter(|_| cfg!(not(windows))).zip(crate::platform::home()) {
+        Some((rest, home)) => home.join(rest),
+        None => PathBuf::from(path),
+    }
+}
+
 /// Resolves a file link against the session folder; None when it doesn't exist.
 pub fn resolve(path: &str, cwd: &Path) -> Option<PathBuf> {
-    let p = PathBuf::from(path);
+    let p = expand_home(path);
     let full = if p.is_absolute() { p } else { cwd.join(p) };
     full.exists().then_some(full)
 }
 
 /// The command line that runs a script file (Ctrl+click on its link), or None when the file
+/// isn't a script. It works the same typed into any of the shells.
+#[cfg(not(windows))]
+pub fn script_command(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let run = match ext.as_str() {
+        "sh" | "bash" => "bash",
+        "zsh" => "zsh",
+        "fish" => "fish",
+        "py" => "python3",
+        "ps1" => "pwsh -File",
+        _ => return None,
+    };
+    Some(format!("{run} {}", crate::platform::sh_quote(&path.display().to_string())))
+}
+
+/// The command line that runs a script file (Ctrl+click on its link), or None when the file
 /// isn't a script. It works the same typed into PowerShell, cmd or bash.
+#[cfg(windows)]
 pub fn script_command(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let f = path.display();
@@ -122,7 +177,7 @@ pub fn script_command(path: &Path) -> Option<String> {
 }
 
 /// Files that aren't text (programs, archives, documents, media): Ctrl+click on their link shows
-/// them in Explorer instead of opening them in the editor.
+/// them in the file manager instead of opening them in the editor.
 pub fn is_binary(path: &Path) -> bool {
     const EXTS: &[&str] = &[
         "exe", "dll", "msi", "msix", "appx", "sys", "lib", "obj", "pdb", "bin", "dat", "pak", "iso", "img", "vhd", "vhdx", //
@@ -135,55 +190,66 @@ pub fn is_binary(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Opens an Explorer window on the file's folder with the file selected.
-pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    let file = path.display().to_string().replace('/', "\\");
-    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{file}\"")).spawn().map(|_| ()).map_err(|e| e.to_string())
+/// Opens a file manager window on the file's folder with the file selected.
+pub use crate::platform::reveal as reveal_in_explorer;
+
+/// The first of these programs that's on PATH.
+fn first_on_path(names: &[&'static str]) -> Option<&'static str> {
+    names.iter().copied().find(|n| crate::session::find_on_path(n).is_some())
 }
 
-fn on_path(exe: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
+/// VS Code's and Rider's command (Linux packages differ in the name).
+fn vscode() -> Option<&'static str> {
+    first_on_path(if cfg!(windows) { &["code.cmd", "code.exe"] } else { &["code", "code-oss", "codium", "vscodium"] })
+}
+
+fn rider() -> Option<&'static str> {
+    first_on_path(if cfg!(windows) { &["rider.cmd", "rider64.exe"] } else { &["rider", "rider.sh"] })
 }
 
 /// Opens a URL in the default browser.
 pub fn open_url(url: &str) {
-    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+    if let Err(e) = crate::platform::open_url(url) {
+        crate::dlog!("open {url}: {e}");
+    }
 }
 
 /// Opens a file in the app associated with its type (a click on a non-script file link).
-/// explorer.exe needs backslashes: given "dir\\sub/file.html" it opens Documents instead.
-pub fn open_default(path: &Path) -> Result<(), String> {
-    let file = path.display().to_string().replace('/', "\\");
-    std::process::Command::new("explorer.exe").arg(file).spawn().map(|_| ()).map_err(|e| e.to_string())
-}
+pub use crate::platform::open_path as open_default;
 
 /// Editors offered in Options. "auto" = VS Code if installed, else Rider, else the default app.
 pub const EDITORS: &[(&str, &str)] = &[("auto", "Automatic (VS Code, then Rider, then the default app)"), ("vscode", "VS Code"), ("rider", "Rider"), ("default", "Default app for the file type"), ("custom", "Custom command")];
 
 /// Opens a file at a line in the chosen editor. `custom` may use {file}, {line}, {col}.
 pub fn open_file(path: &Path, line: Option<u32>, col: Option<u32>, editor: &str, custom: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    use crate::platform::{no_window, shell_command, spawn_detached};
     let file = path.display().to_string();
     let (l, c) = (line.unwrap_or(1), col.unwrap_or(1));
     let editor = match editor {
-        "auto" if on_path("code.cmd") || on_path("code.exe") => "vscode",
-        "auto" if on_path("rider.cmd") || on_path("rider64.exe") => "rider",
+        "auto" if vscode().is_some() => "vscode",
+        "auto" if rider().is_some() => "rider",
         "auto" => "default",
         e => e,
     };
-    let spawn = |args: Vec<String>| std::process::Command::new("cmd.exe").arg("/c").args(args).creation_flags(CREATE_NO_WINDOW).spawn().map(|_| ()).map_err(|e| e.to_string());
+    let spawn = |program: &str, args: Vec<String>| {
+        // On Windows through cmd: the editors' commands there are .cmd files.
+        let mut cmd = std::process::Command::new(if cfg!(windows) { "cmd.exe" } else { program });
+        if cfg!(windows) {
+            cmd.args(["/c", program]);
+        }
+        spawn_detached(no_window(cmd.args(args)))
+    };
     match editor {
-        "vscode" => spawn(vec!["code".into(), "-g".into(), format!("{file}:{l}:{c}")]),
-        "rider" => spawn(vec!["rider".into(), "--line".into(), l.to_string(), "--column".into(), c.saturating_sub(1).to_string(), file]),
+        "vscode" => spawn(vscode().filter(|_| cfg!(not(windows))).unwrap_or("code"), vec!["-g".into(), format!("{file}:{l}:{c}")]),
+        "rider" => spawn(rider().filter(|_| cfg!(not(windows))).unwrap_or("rider"), vec!["--line".into(), l.to_string(), "--column".into(), c.saturating_sub(1).to_string(), file]),
         "custom" if !custom.trim().is_empty() => {
             let cmd = custom.replace("{file}", &file).replace("{line}", &l.to_string()).replace("{col}", &c.to_string());
-            std::process::Command::new("cmd.exe").arg("/c").raw_arg(cmd).creation_flags(CREATE_NO_WINDOW).spawn().map(|_| ()).map_err(|e| e.to_string())
+            spawn_detached(&mut shell_command(&cmd))
         }
-        // Opening a script through its file association would run it: use Notepad.
-        _ if script_command(path).is_some() => {
-            std::process::Command::new("notepad.exe").arg(&file).spawn().map(|_| ()).map_err(|e| e.to_string())
+        // Opening a script through its file association would run it: use Notepad. (On Linux
+        // xdg-open opens it in a text editor.)
+        _ if cfg!(windows) && script_command(path).is_some() => {
+            spawn_detached(std::process::Command::new("notepad.exe").arg(&file))
         }
         _ => open_default(path),
     }
@@ -287,6 +353,18 @@ mod tests {
         let got: Vec<&str> = f.iter().map(|f| &t[f.start..f.end]).collect();
         assert_eq!(got, [r"X:\Work\foot-setups\", "../up/", "src/"]);
         assert_eq!(find("see example.org/a/b")[0].link, Link::Url("https://example.org/a/b".into()));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_paths() {
+        let t = "at /home/me/src/app.rs:12:3, ~/notes/todo.txt and /usr/share or a / b";
+        let got: Vec<&str> = find(t).iter().map(|f| &t[f.start..f.end]).collect();
+        assert_eq!(got, ["/home/me/src/app.rs:12:3", "~/notes/todo.txt", "/usr/share"]);
+        assert_eq!(find(t)[0].link, Link::File { path: "/home/me/src/app.rs".into(), line: Some(12), col: Some(3) });
+        assert_eq!(find("see https://x.org/a/b.rs")[0].link, Link::Url("https://x.org/a/b.rs".into()));
+        assert_eq!(expand_home("~/a"), crate::platform::home().unwrap().join("a"));
+        assert_eq!(script_command(Path::new("/a b/run.sh")).as_deref(), Some("bash '/a b/run.sh'"));
     }
 
     #[test]

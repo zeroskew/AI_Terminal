@@ -172,7 +172,7 @@ impl App {
         }
         if let Some(p) = as_admin {
             ui.close();
-            self.open_external_shell(&p, project, None, true);
+            self.open_external_shell(ctx, &p, project, None, true);
             return;
         }
         // Agent CLIs that weren't found: install them from here.
@@ -265,10 +265,20 @@ impl App {
         }
     }
 
+    /// Opens a shell in its own terminal window (as root through sudo with `admin`), starting in
+    /// `project` and running `cmd` if given.
+    #[cfg(not(windows))]
+    pub(super) fn open_external_shell(&mut self, ctx: &egui::Context, p: &Profile, project: &Path, cmd: Option<&str>, admin: bool) {
+        if let Err(e) = crate::winsys::open_terminal(&p.program, cmd, project, admin) {
+            self.toast(format!("Couldn't open a terminal: {e}"), RED, ctx);
+        }
+    }
+
     /// Opens a shell in its own window (elevated with `admin`: UAC prompt), starting in
     /// `project` and running `cmd` if given. Windows won't host an elevated process in our
     /// (unelevated) terminal, so it isn't a session.
-    pub(super) fn open_external_shell(&self, p: &Profile, project: &Path, cmd: Option<&str>, admin: bool) {
+    #[cfg(windows)]
+    pub(super) fn open_external_shell(&mut self, _: &egui::Context, p: &Profile, project: &Path, cmd: Option<&str>, admin: bool) {
         let dir = project.display().to_string();
         let is_cmd = p.program.to_lowercase().trim_end_matches(".exe").ends_with("cmd");
         // An elevated process may not keep the working directory, so the shell changes to it.
@@ -301,7 +311,7 @@ impl App {
         if self.catalog_loading.swap(true, Ordering::SeqCst) {
             return;
         }
-        let exe = |kind: Kind| self.profiles.iter().find(|p| p.kind == kind).map(|p| p.program.clone()).filter(|p| p.to_lowercase().ends_with(".exe") && !p.to_lowercase().ends_with("cmd.exe"));
+        let exe = |kind: Kind| self.profiles.iter().find(|p| p.kind == kind).map(|p| p.program.clone()).filter(|p| !cfg!(windows) || p.to_lowercase().ends_with(".exe") && !p.to_lowercase().ends_with("cmd.exe"));
         let (claude, codex, agy) = (exe(Kind::Claude), exe(Kind::Codex), exe(Kind::Antigravity));
         let (cat, loading, ctx) = (self.catalog.clone(), self.catalog_loading.clone(), ctx.clone());
         std::thread::spawn(move || {

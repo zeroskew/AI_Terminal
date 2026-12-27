@@ -17,6 +17,7 @@ mod links;
 mod mcp;
 mod mcp_servers;
 mod mcp_tools;
+mod platform;
 mod plugins;
 mod search;
 mod session;
@@ -50,7 +51,7 @@ fn drop_parent_claude_env() {
 }
 
 /// Release builds have no console, so a failed start (no OpenGL 2+ driver, a panic) would just
-/// exit silently. Write it to `%LOCALAPPDATA%\AI_Terminal\logs\startup_error.log` and show it.
+/// exit silently. Write it to `logs/startup_error.log` in `platform::state_dir()` and show it.
 fn report_fatal(msg: &str) {
     let dir = dlog::dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -95,14 +96,18 @@ fn main() -> eframe::Result<()> {
     }));
     // Only one instance (Options > General): a second launch brings the running one to the front
     // and exits. Started at sign-in (--minimized) while one already runs: just exit.
-    #[cfg(windows)]
     if winsys::hand_off_to_running_instance(!args.iter().any(|a| a == "--minimized")) {
         return Ok(());
     }
     drop_parent_claude_env();
     update::init();
+    let viewport = egui::ViewportBuilder::default();
+    // Wayland / X11 match the window to its .desktop file (name, icon) by this id; eframe also
+    // names the settings folder after it, so Windows keeps going by the app name below.
+    #[cfg(not(windows))]
+    let viewport = viewport.with_app_id(if update::test_instance() { platform::APP_ID_TEST } else { platform::APP_ID });
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("AI Terminal")
             .with_inner_size([1500.0, 950.0])
             .with_min_inner_size([800.0, 500.0])
@@ -118,7 +123,6 @@ fn main() -> eframe::Result<()> {
         report_fatal(&format!("{e}\n\n(debug: {e:?})\n\nIf this mentions OpenGL / glutin / WGL: the PC needs a graphics driver with OpenGL 2.0 or newer (Remote Desktop sessions, VMs and the \"Microsoft Basic Display Adapter\" often lack one)."));
     }
     // Let a relaunch (update's "Restart now") start instead of handing off to this exiting process.
-    #[cfg(windows)]
     winsys::release_single_instance();
     // The window is gone: install a downloaded update (and start again for "Restart now").
     update::apply_on_exit();

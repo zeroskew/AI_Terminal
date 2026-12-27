@@ -21,8 +21,7 @@ fn claude_json() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return Some(PathBuf::from(d).join(".claude.json"));
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(PathBuf::from(home).join(".claude.json"))
+    Some(crate::platform::home()?.join(".claude.json"))
 }
 
 fn norm(p: &str) -> String {
@@ -33,7 +32,7 @@ fn norm(p: &str) -> String {
 /// compared without case).
 fn project_key(projects: Option<&serde_json::Map<String, serde_json::Value>>, project: &Path) -> String {
     let want = norm(&project.display().to_string());
-    projects.and_then(|o| o.keys().find(|k| norm(k).eq_ignore_ascii_case(&want)).cloned()).unwrap_or(want)
+    projects.and_then(|o| o.keys().find(|k| if cfg!(windows) { norm(k).eq_ignore_ascii_case(&want) } else { norm(k) == want }).cloned()).unwrap_or(want)
 }
 
 fn read_config() -> Result<serde_json::Value, String> {
@@ -103,7 +102,7 @@ pub fn describe(name: &str) -> &'static str {
 }
 
 fn settings_files(project: &Path) -> [PathBuf; 3] {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+    let home = crate::platform::home().unwrap_or_default();
     let c = project.join(".claude");
     [c.join("settings.local.json"), c.join("settings.json"), home.join(".claude").join("settings.json")]
 }
@@ -165,14 +164,12 @@ fn parse_list(out: &str) -> Vec<Server> {
 
 /// Runs `claude mcp list` in the project folder (slow: it connects to every server).
 pub fn list(program: &str, base_args: &[String], cwd: &Path) -> Result<Vec<Server>, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new(program)
-        .args(base_args)
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(base_args)
         .args(["mcp", "list"])
         .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null());
+    let out = crate::platform::no_window(&mut cmd)
         .output()
         .map_err(|e| format!("Couldn't run claude: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -216,6 +213,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn project_key_matches_existing_entry() {
         let m: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"X:/Games/Proj": {}}"#).unwrap();

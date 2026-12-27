@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AI Terminal
+GenericName=Terminal
+Comment=Terminal sessions for Claude Code, Codex and shells
+Exec=ai_terminal
+Icon=ai_terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;claude;codex;ai;
+StartupWMClass=ai_terminal

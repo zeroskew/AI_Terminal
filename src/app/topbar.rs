@@ -810,8 +810,8 @@ fn project_menu(ui: &mut Ui, proj: &Project, acts: &mut TabActions) {
             acts.set_accent = Some((proj.path.clone(), c));
         }
     });
-    if ui.button("Open in Explorer").clicked() {
-        let _ = std::process::Command::new("explorer.exe").arg(&proj.path).spawn();
+    if ui.button(if cfg!(windows) { "Open in Explorer" } else { "Open folder" }).clicked() {
+        let _ = crate::platform::open_path(&proj.path);
         ui.close();
     }
     ui.separator();

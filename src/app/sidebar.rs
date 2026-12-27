@@ -21,7 +21,7 @@ impl App {
         let Some(profile) = self.profiles.iter().find(|p| p.kind == Kind::Claude).cloned() else { return };
         let mut known: std::collections::HashSet<String> =
             self.tabs.iter().filter_map(|t| t.sess.agent_id.clone()).chain(self.dormant.iter().filter_map(|d| d.saved.agent_id.clone())).collect();
-        let norm = |p: &Path| p.display().to_string().to_lowercase().trim_end_matches('\\').to_string();
+        let norm = |p: &Path| crate::platform::path_key(&p.display().to_string());
         let mut added = 0;
         for f in found {
             if !known.insert(f.id.clone()) {
@@ -226,7 +226,7 @@ impl App {
         }
         self.s.projects.retain(|x| x.path != p);
         if self.s.projects.is_empty() {
-            let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\"));
+            let home = crate::platform::home_or_root();
             self.s.projects.push(Project { name: project_name(&home), path: home, collapsed: false, in_tabs: true, accent: None, image: None, background: None, fav_snippets: Vec::new(), fav_scripts: Vec::new(), fav_order: Vec::new(), default_launch: None, quick_items: Vec::new() });
         }
         if self.s.selected_project.as_deref() == Some(p) {

@@ -269,7 +269,7 @@ pub fn enablement(id: &str, inst: &[Installed], projects: &[PathBuf]) -> Enablem
     let user_install = inst.iter().any(|i| i.scope == "user");
     let user = user_settings().and_then(|p| enabled_in(&p, id));
     let here: Vec<&PathBuf> = inst.iter().filter(|i| i.scope != "user").filter_map(|i| i.project.as_ref()).collect();
-    let same = |a: &Path, b: &Path| a.to_string_lossy().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']));
+    let same = |a: &Path, b: &Path| crate::platform::path_key(&a.to_string_lossy()) == crate::platform::path_key(&b.to_string_lossy());
     let mut paths: Vec<PathBuf> = projects.to_vec();
     for p in &here {
         if !paths.iter().any(|x| same(x, p)) {
@@ -565,13 +565,11 @@ pub fn details_async(program: &str, base_args: &[String], id: &str, name: &str, 
     }
     let (out, program, cwd) = (slot.clone(), program.to_string(), cwd.to_path_buf());
     std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let r = std::process::Command::new(&program)
-            .args(&args)
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&args)
             .current_dir(&cwd)
-            .stdin(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null());
+        let r = crate::platform::no_window(&mut cmd)
             .output()
             .map_err(|e| format!("couldn't run claude: {e}"))
             .and_then(|o| parse_details(&format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))));
@@ -609,16 +607,13 @@ pub fn run(job: &JobRef, name: &str, program: &str, base_args: &[String], args: 
     all_args.extend(args);
     let cwd = cwd.to_path_buf();
     std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let child = std::process::Command::new(&program)
-            .args(&all_args)
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&all_args)
             .current_dir(&cwd)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+            .stderr(std::process::Stdio::piped());
+        let child = crate::platform::no_window(&mut cmd).spawn();
         let ok = match child {
             Ok(mut c) => {
                 let pipe = |r: Box<dyn std::io::Read + Send>, job: JobRef, ctx: egui::Context| {
@@ -667,13 +662,11 @@ pub fn codex_builtin_market(name: &str) -> bool {
 }
 
 fn run_capture(program: &str, base_args: &[String], args: &[&str]) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new(program)
-        .args(base_args)
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(base_args)
         .args(args)
-        .stdin(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null());
+    let out = crate::platform::no_window(&mut cmd)
         .output()
         .map_err(|e| format!("Couldn't run codex: {e}"))?;
     if !out.status.success() {
@@ -742,7 +735,7 @@ fn codex_meta(roots: &[(String, String)]) -> (HashMap<String, CodexMeta>, HashMa
         }
     }
     // The install cache: <market>/<plugin>/<version>/.codex-plugin/plugin.json.
-    if let Some(cache) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".codex").join("plugins").join("cache")) {
+    if let Some(cache) = crate::platform::home().map(|h| h.join(".codex").join("plugins").join("cache")) {
         for market in std::fs::read_dir(cache).into_iter().flatten().flatten() {
             let mname = market.file_name().to_string_lossy().into_owned();
             for plugin in std::fs::read_dir(market.path()).into_iter().flatten().flatten() {

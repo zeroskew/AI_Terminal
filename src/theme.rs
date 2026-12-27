@@ -1,7 +1,6 @@
 //! Colors, egui style and fonts (the ASM Test Bench dark theme).
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const BG: Color32 = Color32::from_rgb(22, 23, 26);
@@ -98,17 +97,39 @@ pub fn solid_scroll() -> egui::style::ScrollStyle {
     egui::style::ScrollStyle { bar_width: SCROLL_BAR_W, bar_inner_margin: 4.0, foreground_color: true, ..egui::style::ScrollStyle::solid() }
 }
 
-/// Font folders: the system one and the per-user one.
-fn font_dirs() -> Vec<PathBuf> {
-    let mut v = vec![std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("Fonts")];
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        v.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
-    }
-    v
+#[cfg(windows)]
+fn load(file: &str) -> Option<Vec<u8>> {
+    crate::fonts::font_dirs().into_iter().map(|d| d.join(file)).find(|p| p.exists()).and_then(|p| std::fs::read(p).ok())
 }
 
-fn load(file: &str) -> Option<Vec<u8>> {
-    font_dirs().into_iter().map(|d| d.join(file)).find(|p| p.exists()).and_then(|p| std::fs::read(p).ok())
+/// The fonts of the UI text: regular and bold.
+#[cfg(windows)]
+fn ui_fonts() -> (Option<FontData>, Option<FontData>) {
+    (load("segoeui.ttf").map(FontData::from_owned), load("segoeuisb.ttf").or_else(|| load("segoeuib.ttf")).map(FontData::from_owned))
+}
+
+/// The fonts of the UI text, regular and bold: the first installed of the usual desktop ones.
+#[cfg(not(windows))]
+fn ui_fonts() -> (Option<FontData>, Option<FontData>) {
+    for name in ["Adwaita Sans", "Inter", "Noto Sans", "Cantarell", "Open Sans", "DejaVu Sans", "Liberation Sans"] {
+        let Some((regular, bold)) = crate::fonts::find(name) else { continue };
+        let Some(regular) = face_data(&regular) else { continue };
+        let bold = bold.as_ref().and_then(face_data).or_else(|| variable_bold(&regular));
+        return (Some(regular), bold);
+    }
+    (None, None)
+}
+
+/// Fonts that supply symbols the others lack.
+#[cfg(windows)]
+fn symbol_fonts() -> Vec<(&'static str, FontData)> {
+    [("segoe_symbol", "seguisym.ttf"), ("segoe_emoji", "seguiemj.ttf")].into_iter().filter_map(|(k, f)| Some((k, FontData::from_owned(load(f)?)))).collect()
+}
+
+/// Fonts that supply symbols the others lack.
+#[cfg(not(windows))]
+fn symbol_fonts() -> Vec<(&'static str, FontData)> {
+    ["Noto Sans Symbols 2", "Noto Sans Symbols2", "Noto Sans Symbols", "Noto Sans Math", "DejaVu Sans"].into_iter().filter_map(|n| Some((n, face_data(&crate::fonts::find(n)?.0)?))).collect()
 }
 
 static HAS_BOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -146,14 +167,15 @@ fn variable_bold(regular: &FontData) -> Option<FontData> {
 /// in order, so later ones supply glyphs the first lacks; `monospace` is egui's built-in Hack.
 pub fn install_fonts(ctx: &egui::Context, family_list: &str) {
     let mut defs = FontDefinitions::default();
-    if let Some(regular) = load("segoeui.ttf") {
-        defs.font_data.insert("ui".into(), Arc::new(FontData::from_owned(regular)));
+    let (ui_regular, ui_bold) = ui_fonts();
+    if let Some(regular) = ui_regular {
+        defs.font_data.insert("ui".into(), Arc::new(regular));
         defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
     }
     let proportional = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let mut bold_family = proportional.clone();
-    if let Some(b) = load("segoeuisb.ttf").or_else(|| load("segoeuib.ttf")) {
-        defs.font_data.insert("ui_bold".into(), Arc::new(FontData::from_owned(b)));
+    if let Some(b) = ui_bold {
+        defs.font_data.insert("ui_bold".into(), Arc::new(b));
         bold_family.insert(0, "ui_bold".into());
     }
     defs.families.insert(bold(), bold_family);
@@ -200,11 +222,9 @@ pub fn install_fonts(ctx: &egui::Context, family_list: &str) {
 
     // Symbol fallbacks so arrows / bullets never render as boxes.
     let mut extra = Vec::new();
-    for (key, file) in [("segoe_symbol", "seguisym.ttf"), ("segoe_emoji", "seguiemj.ttf")] {
-        if let Some(bytes) = load(file) {
-            defs.font_data.insert(key.into(), Arc::new(FontData::from_owned(bytes)));
-            extra.push(key.to_string());
-        }
+    for (key, data) in symbol_fonts() {
+        defs.font_data.insert(key.into(), Arc::new(data));
+        extra.push(key.to_string());
     }
     for family in defs.families.values_mut() {
         for k in &extra {

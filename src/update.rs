@@ -7,6 +7,10 @@
 //! ready ("Restart now", or any normal quit), main.rs calls [`apply_on_exit`]: it writes the
 //! embedded relauncher (tools/relauncher.rs) next to the download and starts it; the relauncher waits for
 //! this process to end, swaps the exe and, for "Restart now", starts it again.
+//!
+//! On Linux the asset is `ai_terminal-linux-<arch>.zip`, fetched with curl, and there's no relauncher: a
+//! running program's file can be replaced, so the exiting app does it itself. A copy it can't
+//! replace (installed by a package manager) isn't updated from here.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const VERSION: &str = env!("AI_TERMINAL_VERSION");
 const REPO: &str = "zeroskew/AI_Terminal";
+#[cfg(windows)]
 const RELAUNCHER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/relauncher.exe"));
 /// The start-up check runs this long after start-up (the app settles first).
 const FIRST_CHECK: Duration = Duration::from_secs(20);
@@ -66,8 +71,7 @@ pub fn test_instance() -> bool {
 
 /// Per app identity, so a test instance never touches the real app's download.
 fn update_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("AI_Terminal").join(if test_instance() { "update-test" } else { "update" })
+    crate::platform::state_dir().join(if test_instance() { "update-test" } else { "update" })
 }
 
 /// The exe an update replaces: the one this process was started from (recorded by [`init`]).
@@ -78,6 +82,27 @@ pub fn target_exe() -> Option<PathBuf> {
 /// A build run from a cargo `target` folder: no automatic checks (a manual check still works).
 pub fn is_dev_build() -> bool {
     target_exe().is_none_or(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target")))
+}
+
+/// Whether an update can replace the running exe (on Linux it may belong to a package).
+fn can_update() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        target_exe().is_some_and(|p| crate::winsys::can_replace(&p))
+    }
+}
+
+/// The release asset with this platform's build, and the exe's name in it.
+fn asset_names() -> (String, &'static str) {
+    if cfg!(windows) {
+        ("ai_terminal.zip".into(), "ai_terminal.exe")
+    } else {
+        (format!("ai_terminal-linux-{}.zip", std::env::consts::ARCH), "ai_terminal")
+    }
 }
 
 /// "v2026.11.15-2342" → 202611152342, for comparing versions.
@@ -95,6 +120,7 @@ pub fn init() {
     std::thread::spawn(move || {
         // The relauncher may still be finishing after starting us again.
         std::thread::sleep(Duration::from_secs(5));
+        #[cfg(windows)]
         if let Ok(rd) = std::fs::read_dir(relauncher_dir()) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().to_lowercase();
@@ -109,7 +135,7 @@ pub fn init() {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().to_lowercase();
-                if name.ends_with(".exe") || name.ends_with(".zip") || name.ends_with(".part") {
+                if name.ends_with(".exe") || name.ends_with(".bin") || name.ends_with(".zip") || name.ends_with(".part") {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
@@ -119,7 +145,7 @@ pub fn init() {
 
 /// Called every frame: starts an automatic check when one is due.
 pub fn auto_check(ctx: &egui::Context, enabled: bool, schedule: &Schedule) {
-    if !enabled || is_dev_build() || BUSY.load(Ordering::Relaxed) || READY.lock().unwrap().is_some() {
+    if !enabled || is_dev_build() || !can_update() || BUSY.load(Ordering::Relaxed) || READY.lock().unwrap().is_some() {
         return;
     }
     let every = schedule.periodic.then_some(PERIODIC_CHECK);
@@ -169,6 +195,10 @@ pub fn check(ctx: &egui::Context) {
 }
 
 fn run_check(ctx: &egui::Context) -> Result<Status, String> {
+    if !can_update() {
+        return Err("This copy can't replace itself (its folder is read-only, or a package manager installed it). Update it the way you installed it.".into());
+    }
+    #[cfg(windows)]
     if RELAUNCHER.is_empty() {
         return Err("This build has no relauncher (it couldn't be compiled).".into());
     }
@@ -186,10 +216,11 @@ fn run_check(ctx: &egui::Context) -> Result<Status, String> {
     }
     let assets = json["assets"].as_array().cloned().unwrap_or_default();
     let find = |name: &str| assets.iter().find(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
-    let (asset, zipped) = match (find("ai_terminal.exe"), find("ai_terminal.zip")) {
+    let (zip_name, exe_name) = asset_names();
+    let (asset, zipped) = match (find(exe_name).filter(|_| cfg!(windows)), find(&zip_name)) {
         (Some(a), _) => (a, false),
         (None, Some(a)) => (a, true),
-        _ => return Err(format!("Release {tag} has no ai_terminal.zip.")),
+        _ => return Err(format!("Release {tag} has no {zip_name}.")),
     };
     let dl = asset["browser_download_url"].as_str().ok_or("The release asset has no download link.")?.to_string();
     let size = asset["size"].as_u64().unwrap_or(0);
@@ -205,20 +236,53 @@ fn run_check(ctx: &egui::Context) -> Result<Status, String> {
         }
     })
     .map_err(|e| format!("Download failed: {e}"))?;
-    let exe = if zipped { zip::extract(&data, "ai_terminal.exe")? } else { data };
-    if exe.len() < 1 << 20 || !exe.starts_with(b"MZ") {
+    let exe = if zipped { zip::extract(&data, exe_name)? } else { data };
+    if exe.len() < 1 << 20 || !exe.starts_with(if cfg!(windows) { b"MZ" } else { b"\x7fELF" }) {
         return Err("The downloaded file isn't a valid AI Terminal executable.".into());
     }
     let dir = update_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
-    let path = dir.join(format!("ai_terminal-{}.exe", tag.trim_start_matches('v')));
+    let path = dir.join(format!("ai_terminal-{}.{}", tag.trim_start_matches('v'), if cfg!(windows) { "exe" } else { "bin" }));
     let part = path.with_extension("part");
     std::fs::write(&part, &exe).and_then(|_| std::fs::rename(&part, &path)).map_err(|e| format!("Couldn't save the update: {e}"))?;
     *READY.lock().unwrap() = Some(path);
     Ok(Status::Ready(tag))
 }
 
+/// At exit (after the window closed): puts a downloaded update in place, then starts the app
+/// again for "Restart now".
+#[cfg(not(windows))]
+pub fn apply_on_exit() {
+    if let (Some(new), Some(target)) = (READY.lock().unwrap().clone(), target_exe()) {
+        match replace_exe(&new, &target) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&new);
+            }
+            Err(e) => {
+                eprintln!("Couldn't update {}: {e}", target.display());
+                crate::dlog!("couldn't update {}: {e}", target.display());
+            }
+        }
+    }
+    if RELAUNCH.load(Ordering::Relaxed) {
+        relaunch_self();
+    }
+}
+
+/// Copies `new` next to `target`, then renames it over it, so `target` is always a whole file.
+#[cfg(not(windows))]
+fn replace_exe(new: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = target.with_file_name(format!(".ai_terminal-{}.new", std::process::id()));
+    let r = std::fs::copy(new, &tmp).and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))).and_then(|_| std::fs::rename(&tmp, target));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
 /// At exit (after the window closed): starts the relauncher when an update is ready.
+#[cfg(windows)]
 pub fn apply_on_exit() {
     let Some(new) = READY.lock().unwrap().clone() else {
         // A plain Restart (no update waiting): start the same exe again.
@@ -255,6 +319,7 @@ fn relaunch_self() {
 }
 
 /// %TEMP%\AI_Terminal (test instance: its `test` subfolder): the relauncher runs from here.
+#[cfg(windows)]
 fn relauncher_dir() -> PathBuf {
     let d = std::env::temp_dir().join("AI_Terminal");
     if test_instance() {
@@ -264,6 +329,7 @@ fn relauncher_dir() -> PathBuf {
     }
 }
 
+#[cfg(windows)]
 fn write_relauncher(dir: &Path) -> Option<PathBuf> {
     let _ = std::fs::create_dir_all(dir);
     // A copy may still be running from the last update; then use another name.
@@ -325,6 +391,64 @@ mod zip {
     }
 }
 
+#[cfg(not(windows))]
+mod http {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    #[derive(Debug)]
+    pub enum Error {
+        Status(u32),
+        Net(String),
+    }
+
+    impl std::fmt::Display for Error {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            match self {
+                Error::Status(s) => write!(f, "the server answered HTTP {s}"),
+                Error::Net(s) => write!(f, "{s}"),
+            }
+        }
+    }
+
+    /// GET over HTTPS with curl (redirects followed); `progress(done, 0)` while reading the
+    /// body (the total isn't known here).
+    pub fn get(url: &str, accept: &str, progress: &mut dyn FnMut(u64, u64)) -> Result<Vec<u8>, Error> {
+        let mut child = Command::new("curl")
+            .args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30"])
+            .args(["-A", "AI-Terminal-Updater", "-H", &format!("Accept: {accept}"), "-H", "X-GitHub-Api-Version: 2022-11-28"])
+            // The status goes to stderr, after any error message.
+            .args(["-w", "%{stderr}\n%{http_code}", "--", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Error::Net(if e.kind() == std::io::ErrorKind::NotFound { "curl isn't installed".into() } else { format!("curl: {e}") }))?;
+        let mut pipe = child.stdout.take().unwrap();
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        while let Ok(n) = pipe.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+            progress(out.len() as u64, 0);
+        }
+        let end = child.wait_with_output().map_err(|e| Error::Net(format!("curl: {e}")))?;
+        let err = String::from_utf8_lossy(&end.stderr);
+        let (msg, code) = err.trim_end().rsplit_once('\n').unwrap_or(("", err.trim()));
+        if !end.status.success() {
+            return Err(Error::Net(format!("Network error: {}", msg.trim())));
+        }
+        match code.trim().parse() {
+            Ok(200) => Ok(out),
+            Ok(s) => Err(Error::Status(s)),
+            Err(_) => Err(Error::Net("curl gave no status".into())),
+        }
+    }
+}
+
+#[cfg(windows)]
 mod http {
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::*;
@@ -415,5 +539,29 @@ mod http {
             }
             Ok(out)
         }
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    #[test]
+    fn replaces_the_exe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ait_update_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (new, target) = (dir.join("new.bin"), dir.join("ai_terminal"));
+        std::fs::write(&new, "new").unwrap();
+        std::fs::write(&target, "old").unwrap();
+        super::replace_exe(&new, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_errors() {
+        // Refused before any connection is made: only https is allowed.
+        assert!(matches!(super::http::get("http://127.0.0.1:9/", "*/*", &mut |_, _| {}), Err(super::http::Error::Net(_))));
     }
 }
