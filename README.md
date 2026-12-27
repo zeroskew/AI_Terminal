@@ -152,9 +152,9 @@ It runs on Wayland and X11. What differs from Windows:
 - Notifications use `notify-send` (libnotify), opening files `xdg-open`, color emoji Pango and an emoji font
   (`google-noto-color-emoji-fonts` / `noto-fonts-emoji`), updates `curl`. Desktops normally have them all.
 
-Self-update needs a release that carries `ai_terminal-linux-x86_64.zip`. To add it to a release, on Linux:
-`bash build.sh package <tag>`, then `gh release upload <tag> dist/ai_terminal-linux-x86_64.zip`. A build only
-runs on distributions with the same or a newer glibc than the one it was built on.
+Self-update needs a release that carries `ai_terminal-linux-x86_64.zip`; `build_publish_exe.cmd` builds and
+uploads it with the Windows one. `build_linux.cmd` makes only the zip, on Windows, for glibc 2.35 and newer.
+`bash build.sh package <tag>` makes it on Linux, but then it needs the glibc of that machine or a newer one.
 
 ## Building
 
@@ -163,8 +163,11 @@ build.cmd build --release      (cargo inside the VS 2022 developer environment; 
                                successful --release build is copied into dist\)
 build.cmd test                 (reference detection, image saving, title tests)
 dist.cmd                       (same as build.cmd build --release)
-build_publish_exe.cmd [-y]     (release build into target\release, zips that exe and publishes
-                               it as a GitHub Release tagged v<build version>; -y skips the prompt)
+build_linux.cmd [folder]       (the Linux version, built on Windows: ai_terminal and
+                               ai_terminal-linux-x86_64.zip in dist\, or only the zip in that
+                               folder; needs Python 3, fetches Zig on the first run)
+build_publish_exe.cmd [-y]     (release builds for Windows and Linux, zipped and published as a
+                               GitHub Release tagged v<build version>; -y skips the prompt)
 build.cmd run --example mkicon (regenerates the icon: tools\mkicon.rs → assets\)
 ```
 

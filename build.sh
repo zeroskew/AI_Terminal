@@ -54,16 +54,7 @@ case "${1:-release}" in
         mkdir -p dist
         zip="dist/ai_terminal-linux-$(uname -m).zip"
         rm -f -- "$zip"
-        python3 - "$zip" "$built" <<'PY'
-import sys, zipfile
-z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED)
-for src, name, mode in [(sys.argv[2], "ai_terminal", 0o755), ("assets/ai_terminal.desktop", "ai_terminal.desktop", 0o644), ("assets/icon_256.png", "ai_terminal.png", 0o644)]:
-    info = zipfile.ZipInfo(name)
-    info.external_attr = (0o100000 | mode) << 16
-    info.compress_type = zipfile.ZIP_DEFLATED
-    z.writestr(info, open(src, "rb").read())
-z.close()
-PY
+        python3 tools/package_linux.py "$zip" "$built" "${tag#v}"
         echo "$zip is ready. To add it to the release:  gh release upload $tag $zip"
         ;;
     *)

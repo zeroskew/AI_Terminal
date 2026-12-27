@@ -1,9 +1,11 @@
 @echo off
-rem Release build -> ai_terminal.zip -> GitHub Release (tag = v<build version>).
+rem Release builds for Windows and Linux -> ai_terminal.zip + ai_terminal-linux-x86_64.zip ->
+rem GitHub Release (tag = v<build version>).
 rem     build_publish_exe.cmd        asks before publishing
 rem     build_publish_exe.cmd -y     publishes without asking
 rem The tag is the exe's own version stamp (UTC build time, see build.rs), so the app's
-rem self-update sees every published build as newer. Needs the GitHub CLI (gh), logged in.
+rem self-update sees every published build as newer. Needs the GitHub CLI (gh), logged in, and
+rem what build_linux.cmd needs.
 setlocal
 cd /d "%~dp0"
 
@@ -47,20 +49,27 @@ git log @{u}.. --oneline 2>nul | findstr . >nul && echo Warning: unpushed commit
 rem The asset must be named ai_terminal.zip (src\update.rs and the README link look for it).
 set "STAGE=%TEMP%\ai_terminal_release"
 if exist "%STAGE%" rmdir /s /q "%STAGE%"
-mkdir "%STAGE%" || (echo Can't create "%STAGE%" & exit /b 1)
+mkdir "%STAGE%" || (echo Can't create "%STAGE%" & set "RC=1" & goto :done)
 set "ZIP=%STAGE%\ai_terminal.zip"
 rem Windows' own tar.exe (bsdtar) by full path: Git's GNU tar can't write zips.
 "%SystemRoot%\System32\tar.exe" -a -c -f "%ZIP%" -C "%~dp0target\release" ai_terminal.exe
 if errorlevel 1 (echo Zip FAILED. & rmdir /s /q "%STAGE%" & set "RC=1" & goto :done)
 
-for %%f in ("%ZIP%") do echo Release %TAG%  (ai_terminal.zip, %%~zf bytes)
+rem The Linux build, with the same version (AI_TERMINAL_VERSION is still set). Linux copies look
+rem for this name (asset_names in src\update.rs).
+call "%~dp0build_linux.cmd" "%STAGE%"
+if errorlevel 1 (rmdir /s /q "%STAGE%" & set "RC=1" & goto :done)
+set "LINUX_ZIP=%STAGE%\ai_terminal-linux-x86_64.zip"
+
+echo Release %TAG%
+for %%f in ("%ZIP%" "%LINUX_ZIP%") do echo     %%~nxf, %%~zf bytes
 if /i not "%~1"=="-y" (
     set "ANSWER="
     set /p "ANSWER=Publish? [Y/n] "
     call :cancelled && (rmdir /s /q "%STAGE%" & echo Cancelled. & set "RC=0" & goto :done)
 )
 
-gh release create %TAG% "%ZIP%" --title %TAG% --generate-notes
+gh release create %TAG% "%ZIP%" "%LINUX_ZIP%" --title %TAG% --generate-notes
 set "RC=%ERRORLEVEL%"
 rmdir /s /q "%STAGE%"
 if not "%RC%"=="0" (echo Publish FAILED. & goto :done)
@@ -68,6 +77,7 @@ if not "%RC%"=="0" (echo Publish FAILED. & goto :done)
 echo.
 echo Published %TAG%
 echo Download: https://github.com/zeroskew/AI_Terminal/releases/latest/download/ai_terminal.zip
+echo Linux:    https://github.com/zeroskew/AI_Terminal/releases/latest/download/ai_terminal-linux-x86_64.zip
 set "RC=0"
 
 :done

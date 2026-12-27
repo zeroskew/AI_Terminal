@@ -11,6 +11,7 @@ egui/eframe 0.37, ~9,500 lines in `src/`. The user (Dima) runs the installed bui
 build.cmd build                  dev build (VS 2022 env via vcvars64; plain cargo fails to link)
 build.cmd test                   25 unit tests (+1 ignored live cost check)
 dist.cmd                         release build, copied to dist\ (fails if dist\ai_terminal.exe is running)
+build_linux.cmd [folder]         the Linux version, built on Windows (cargo-zigbuild) -> dist\ai_terminal + ai_terminal-linux-x86_64.zip (with a folder: only the zip, there)
 build.sh                         the same on Linux: release / install / package <tag> / test
 build.cmd run --example mkicon   regenerate the icon (tools\mkicon.rs → assets\)
 ```
