@@ -315,7 +315,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
     }
 
     // ---- Snapshot the grid under the lock --------------------------------------------------
-    let (mut grid, wrapped, cursor, display_offset, history) = {
+    let (mut grid, wrapped, cursor, display_offset, history, tag_context) = {
         let t = s.term.lock();
         let content = t.renderable_content();
         let colors = content.colors;
@@ -352,18 +352,33 @@ pub fn show(ui: &mut Ui, s: &mut Session, st: &mut ViewState, cache: &mut ImageC
         let cur = content.cursor;
         let cvr = cur.point.line.0 + off;
         let cursor = (cvr >= 0 && (cvr as usize) < rows && cur.shape != CursorShape::Hidden).then_some((cvr as usize, cur.point.column.0, cur.shape));
-        (grid, wrapped, cursor, content.display_offset, t.grid().history_size())
+        // Text of a few rows above and below the view, for color tags that wrap across its edge.
+        let tag_context = if opt.color_tags {
+            const CONTEXT: i32 = 12;
+            let g = t.grid();
+            let text = |l: i32| -> Vec<char> { (0..g.columns()).map(|c| g[Line(l)][Column(c)].c).collect() };
+            let (top, end) = (-off, rows as i32 - off);
+            let first = (top - CONTEXT).max(-(g.history_size() as i32));
+            let last = (end + CONTEXT).min(g.screen_lines() as i32);
+            ((first..top).map(text).collect::<Vec<_>>(), (end..last).map(text).collect::<Vec<_>>())
+        } else {
+            Default::default()
+        };
+        (grid, wrapped, cursor, content.display_offset, t.grid().history_size(), tag_context)
     };
 
     // Color tags in the agent's text ({green}OK{/}); not on the row being typed.
     let mut new_col_maps: Vec<Option<Vec<usize>>> = vec![None; rows];
     if opt.color_tags {
         let cursor_row = cursor.map(|c| c.0);
-        for (r, row) in grid.iter_mut().enumerate() {
-            if Some(r) == cursor_row {
-                continue;
-            }
-            new_col_maps[r] = collapse_color_tags(row, cols, &pal, term_fg, term_bg);
+        // With the rows just outside the view, so a wrapped tag cut by its edge still pairs.
+        let above = tag_context.0.len();
+        let mut texts = tag_context.0;
+        texts.extend(grid.iter().enumerate().map(|(r, row)| if Some(r) == cursor_row { Vec::new() } else { row.iter().map(|c| c.c).collect() }));
+        texts.extend(tag_context.1);
+        let lays = crate::colortags::layout_rows(&texts, cols).into_iter().skip(above);
+        for ((row, map), lay) in grid.iter_mut().zip(&mut new_col_maps).zip(lays) {
+            *map = lay.map(|lay| collapse_color_tags(row, lay, cols, &pal, term_fg, term_bg));
         }
     }
     st.col_maps = new_col_maps;
@@ -906,10 +921,8 @@ fn paint_bg_image(p: &egui::Painter, cache: &mut ImageCache, path: &std::path::P
 
 /// Finds `q` in every line of the terminal (scrollback included).
 /// Collapses the color tags in one row (`{green}OK{/}` -> colored `OK`, padding where the tags
-/// were). Returns the displayed column -> terminal column map, or None if the row has no tags.
-fn collapse_color_tags(row: &mut Vec<SnapCell>, cols: usize, pal: &crate::term_theme::Palette, term_fg: Color32, term_bg: Color32) -> Option<Vec<usize>> {
-        let chars: Vec<char> = row.iter().map(|c| c.c).collect();
-        let lay = crate::colortags::layout(&chars)?;
+/// were). Returns the displayed column -> terminal column map.
+fn collapse_color_tags(row: &mut Vec<SnapCell>, lay: crate::colortags::Layout, cols: usize, pal: &crate::term_theme::Palette, term_fg: Color32, term_bg: Color32) -> Vec<usize> {
         let fg_of = |c: crate::colortags::TagColor| match c {
             crate::colortags::TagColor::Ansi(k) => pal.ansi[k],
             crate::colortags::TagColor::Rgb(v) => Color32::from_rgb(v[0], v[1], v[2]),
@@ -968,7 +981,7 @@ fn collapse_color_tags(row: &mut Vec<SnapCell>, cols: usize, pal: &crate::term_t
             })
             .collect();
     *row = new_row;
-    Some(map)
+    map
 }
 
 fn row_text(row: &[SnapCell]) -> String {
@@ -1520,7 +1533,9 @@ mod color_tag_tests {
         let mut row: Vec<SnapCell> = (0..cols)
             .map(|i| SnapCell { c: text.chars().nth(i).unwrap_or(' '), fg: Color32::WHITE, bg: if i >= 2 { hl } else { bg }, flags: Flags::empty(), selected: true, extra: None })
             .collect();
-        let map = collapse_color_tags(&mut row, cols, &pal, Color32::WHITE, bg).unwrap();
+        let chars: Vec<char> = row.iter().map(|c| c.c).collect();
+        let lay = crate::colortags::layout_rows(&[chars], cols).remove(0).unwrap();
+        let map = collapse_color_tags(&mut row, lay, cols, &pal, Color32::WHITE, bg);
         assert_eq!(&map[..5], &[0, 1, 2, 3, 11]);
         assert_eq!(map[cols - 1], cols - 1);
         assert!(row.iter().all(|c| c.selected));

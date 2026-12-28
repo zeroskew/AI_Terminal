@@ -5,8 +5,9 @@
 //! - `{bg:green}added{/}`, `{bg:#203a20}…{/}`: background behind the text,
 //! - `{row:green}+ line{/}`: background across the whole terminal row (diff-style lines).
 //!
-//! Tags nest (`{bg:red}{white}x{/}{/}`) and only count when they open and close on the same row,
-//! so code such as `f"{red}"` is left alone. The tag characters disappear; the columns they took
+//! Tags nest (`{bg:red}{white}x{/}{/}`) and only count when they open and close in the same text: one
+//! row, or rows the agent wrapped (a table cell, a paragraph), so code such as `f"{red}"` is left
+//! alone. The tag characters disappear; the columns they took
 //! are added back as blanks just before the next table border (│) or at the end of the row, so
 //! tables the agent laid out with the tags included stay aligned.
 
@@ -132,90 +133,168 @@ fn is_border(c: char) -> bool {
     matches!(c, '│' | '┃' | '║' | '|' | '┆' | '┊')
 }
 
-/// Maps a row of cells to output columns (same length). None when the row has no paired tags.
-pub fn layout(cells: &[char]) -> Option<Layout> {
-    if !cells.contains(&'{') {
-        return None;
+/// Border columns of a table row (one that starts with a border), None for other rows.
+fn table_borders(cells: &[char]) -> Option<Vec<usize>> {
+    let first = cells.iter().position(|c| !c.is_whitespace())?;
+    is_border(cells[first]).then(|| (first..cells.len()).filter(|&i| is_border(cells[i])).collect())
+}
+
+/// Whether `next` continues the paragraph on `prev`: its first word didn't fit on that row.
+fn paragraph_wraps(prev: &[char], next: &[char], width: usize) -> bool {
+    /// Columns the agent may leave free at the right edge.
+    const MARGIN: usize = 4;
+    let Some(end) = prev.iter().rposition(|c| !c.is_whitespace()) else { return false };
+    let word: String = next.iter().skip_while(|c| c.is_whitespace()).take_while(|c| !c.is_whitespace()).collect();
+    if word.is_empty() || matches!(word.as_str(), "-" | "*" | "+" | "•" | "●" | "⏺" | ">" | "❯" | "›") {
+        return false;
     }
-    let mut toks: Vec<(usize, usize, Tok)> = Vec::new();
-    let mut i = 0;
-    while i < cells.len() {
-        if let Some((t, len)) = token_at(cells, i) {
-            toks.push((i, len, t));
-            i += len;
-        } else {
-            i += 1;
+    end + 2 + word.chars().count() + MARGIN > width
+}
+
+/// An opening tag waiting for its closer.
+struct Open {
+    row: usize,
+    start: usize,
+    len: usize,
+    tok: Tok,
+}
+
+/// Maps rows of cells to output columns (same length per row); `width` is the terminal's. None
+/// for rows no paired tags touch. Tags pair within a row, a wrapped paragraph or a table cell.
+pub fn layout_rows<R: AsRef<[char]>>(rows: &[R], width: usize) -> Vec<Option<Layout>> {
+    let mut out: Vec<Option<Layout>> = rows.iter().map(|_| None).collect();
+    if !rows.iter().any(|r| r.as_ref().contains(&'{')) {
+        return out;
+    }
+    // Each row's segments: its table cells, or the whole row.
+    let borders: Vec<Option<Vec<usize>>> = rows.iter().map(|r| table_borders(r.as_ref())).collect();
+    let segments: Vec<Vec<(usize, usize)>> = rows
+        .iter()
+        .zip(&borders)
+        .map(|(r, b)| {
+            let len = r.as_ref().len();
+            match b {
+                Some(b) => b.iter().enumerate().map(|(k, &i)| (i + 1, b.get(k + 1).copied().unwrap_or(len))).collect(),
+                None => vec![(0, len)],
+            }
+        })
+        .collect();
+    // Pair openers with closers (a stack per segment, so tags nest).
+    let mut pairs: Vec<(Open, usize, usize, usize, usize)> = Vec::new(); // opener, segment, closer row / start / len
+    let mut stacks: Vec<Vec<Open>> = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        let cells = row.as_ref();
+        let continues = r > 0
+            && match (&borders[r - 1], &borders[r]) {
+                (Some(a), Some(b)) => a.len() == b.len(),
+                (None, None) => stacks.iter().any(|s| !s.is_empty()) && paragraph_wraps(rows[r - 1].as_ref(), cells, width),
+                _ => false,
+            };
+        if !continues {
+            stacks.clear();
+        }
+        stacks.resize_with(segments[r].len(), Vec::new);
+        for (k, &(from, to)) in segments[r].iter().enumerate() {
+            let mut i = from;
+            while i < to {
+                let Some((tok, len)) = token_at(&cells[..to], i) else {
+                    i += 1;
+                    continue;
+                };
+                if !matches!(tok, Tok::Close) {
+                    stacks[k].push(Open { row: r, start: i, len, tok });
+                } else if let Some(o) = stacks[k].pop() {
+                    pairs.push((o, k, r, i, len));
+                }
+                i += len;
+            }
         }
     }
-    // Pair openers with closers (a stack, so tags nest).
-    let mut stack: Vec<usize> = Vec::new();
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for (k, (_, _, t)) in toks.iter().enumerate() {
-        match t {
-            Tok::Close => {
-                if let Some(o) = stack.pop() {
-                    pairs.push((o, k));
+    // Outer pairs first, so inner tags override.
+    pairs.sort_by_key(|(o, ..)| (o.row, o.start));
+    struct Marks {
+        hidden: Vec<bool>,
+        style: Vec<Style>,
+        row_bg: Option<TagColor>,
+    }
+    let mut marks: Vec<Option<Marks>> = rows.iter().map(|_| None).collect();
+    for (o, seg, close_row, cs, cl) in &pairs {
+        for r in o.row..=*close_row {
+            let cells = rows[r].as_ref();
+            let m = marks[r].get_or_insert_with(|| Marks { hidden: vec![false; cells.len()], style: vec![Style::default(); cells.len()], row_bg: None });
+            let (mut from, mut to) = segments[r][*seg];
+            // Indents and cell padding around wrapped text stay unstyled.
+            if r == o.row {
+                from = o.start + o.len;
+                m.hidden[o.start..from].fill(true);
+            } else {
+                while from < to && cells[from].is_whitespace() {
+                    from += 1;
                 }
             }
-            _ => stack.push(k),
+            if r == *close_row {
+                to = *cs;
+                m.hidden[*cs..cs + cl].fill(true);
+            } else {
+                while to > from && cells[to - 1].is_whitespace() {
+                    to -= 1;
+                }
+            }
+            let styled = m.style.iter_mut().take(to).skip(from);
+            match o.tok {
+                Tok::Fg(col) => styled.for_each(|s| s.fg = Some(col)),
+                Tok::Bg(col) => styled.for_each(|s| s.bg = Some(col)),
+                Tok::Row(col) => m.row_bg = Some(col),
+                Tok::Close => {}
+            }
         }
     }
-    if pairs.is_empty() {
-        return None;
-    }
-    let mut hidden = vec![false; cells.len()];
-    let mut style = vec![Style::default(); cells.len()];
-    let mut row_bg = None;
-    // Outer pairs first, so inner tags override.
-    pairs.sort_by_key(|&(o, c)| std::cmp::Reverse(toks[c].0 - toks[o].0));
-    for &(o, c) in &pairs {
-        let (os, ol, ot) = toks[o];
-        let (cs, cl, _) = toks[c];
-        hidden[os..os + ol].iter_mut().for_each(|h| *h = true);
-        hidden[cs..cs + cl].iter_mut().for_each(|h| *h = true);
-        match ot {
-            Tok::Fg(col) => style.iter_mut().take(cs).skip(os + ol).for_each(|s| s.fg = Some(col)),
-            Tok::Bg(col) => style.iter_mut().take(cs).skip(os + ol).for_each(|s| s.bg = Some(col)),
-            Tok::Row(col) => row_bg = Some(col),
-            Tok::Close => {}
+    for (r, m) in marks.into_iter().enumerate() {
+        let Some(m) = m else { continue };
+        let cells = rows[r].as_ref();
+        let mut cols = Vec::with_capacity(cells.len());
+        let mut pending = 0;
+        for (i, &c) in cells.iter().enumerate() {
+            if m.hidden[i] {
+                pending += 1;
+                continue;
+            }
+            if is_border(c) {
+                cols.extend(std::iter::repeat_n(Out::Blank, pending));
+                pending = 0;
+            }
+            cols.push(Out::Src(i, m.style[i]));
         }
+        cols.extend(std::iter::repeat_n(Out::Blank, pending));
+        out[r] = Some(Layout { cols, row_bg: m.row_bg });
     }
-    let mut cols = Vec::with_capacity(cells.len());
-    let mut pending = 0;
-    for (i, &c) in cells.iter().enumerate() {
-        if hidden[i] {
-            pending += 1;
-            continue;
-        }
-        if is_border(c) {
-            cols.extend(std::iter::repeat_n(Out::Blank, pending));
-            pending = 0;
-        }
-        cols.push(Out::Src(i, style[i]));
-    }
-    cols.extend(std::iter::repeat_n(Out::Blank, pending));
-    Some(Layout { cols, row_bg })
+    out
 }
 
 /// Text as it reads on screen: color tags removed line by line. Padding kept in front of table
 /// borders (so columns still line up) and dropped at line ends.
 pub fn strip(text: &str) -> String {
+    let lines: Vec<(Vec<char>, &str)> = text
+        .split('\n')
+        .map(|line| match line.strip_suffix('\r') {
+            Some(l) => (l.chars().collect(), "\r"),
+            None => (line.chars().collect(), ""),
+        })
+        .collect();
+    let rows: Vec<&[char]> = lines.iter().map(|(cells, _)| cells.as_slice()).collect();
+    // The terminal width isn't known here; the longest line stands in for it.
+    let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     let mut out = String::with_capacity(text.len());
-    for (n, line) in text.split('\n').enumerate() {
+    for (n, ((cells, cr), lay)) in lines.iter().zip(layout_rows(&rows, width)).enumerate() {
         if n > 0 {
             out.push('\n');
         }
-        let (line, cr) = match line.strip_suffix('\r') {
-            Some(l) => (l, "\r"),
-            None => (line, ""),
-        };
-        let cells: Vec<char> = line.chars().collect();
-        match layout(&cells) {
+        match lay {
             Some(lay) => {
                 let s: String = lay.cols.iter().map(|o| match o { Out::Src(i, _) => cells[*i], Out::Blank => ' ' }).collect();
                 out.push_str(s.trim_end());
             }
-            None => out.push_str(line),
+            None => out.extend(cells),
         }
         out.push_str(cr);
     }
@@ -225,6 +304,39 @@ pub fn strip(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layout(cells: &[char]) -> Option<Layout> {
+        layout_rows(&[cells], cells.len()).pop().flatten()
+    }
+
+    #[test]
+    fn tags_span_wrapped_table_cells() {
+        let src = ["│ Native and │ {green}Mostly │ Built-in   │", "│ tiers      │ there{/}      │ {red}x{/} │", "├────────────┼───────────────┼────────────┤"];
+        let rows: Vec<Vec<char>> = src.iter().map(|l| l.chars().collect()).collect();
+        let lays = layout_rows(&rows, 60);
+        let green: Vec<String> = lays
+            .iter()
+            .zip(&rows)
+            .map(|(l, r)| l.iter().flat_map(|l| &l.cols).filter_map(|o| match o { Out::Src(i, s) if s.fg == Some(TagColor::Ansi(10)) => Some(r[*i]), _ => None }).collect())
+            .collect();
+        assert_eq!(green, ["Mostly", "there", ""]);
+        assert!(lays[2].is_none());
+        assert_eq!(strip(&src.join("\n")), "│ Native and │ Mostly        │ Built-in   │\n│ tiers      │ there         │ x         │\n├────────────┼───────────────┼────────────┤");
+        // Another table row (past the rule) doesn't close it.
+        let apart = "│ {green}a │\n├──────────┤\n│ b{/}     │";
+        assert_eq!(strip(apart), apart);
+    }
+
+    #[test]
+    fn tags_span_wrapped_paragraphs() {
+        let rows = |l: [&str; 2]| l.map(|l| l.chars().collect::<Vec<_>>());
+        let lays = layout_rows(&rows(["some {red}long text", "  goes on{/} here"]), 22);
+        assert!(lays.iter().all(|l| l.is_some()));
+        assert_eq!(lays[1].as_ref().unwrap().cols[1], Out::Src(1, Style::default()));
+        // Not a wrap: the next word would have fit, or a new list item starts.
+        assert!(layout_rows(&rows(["a {red}b", "c{/}"]), 60).iter().all(|l| l.is_none()));
+        assert!(layout_rows(&rows(["some {red}long text", "- goes on{/}"]), 22).iter().all(|l| l.is_none()));
+    }
 
     #[test]
     fn strip_removes_tags_keeps_alignment() {
