@@ -571,12 +571,14 @@ impl Session {
     /// "esc to interrupt" (shown only while a turn runs). Looks at the last few non-empty rows; Codex's timed status
     /// line counts anywhere, as tips, queued messages and a tall input box push it up. A long status text pushes the
     /// hint itself off the row: then the lowest "•" row being cut off at the right edge tells.
+    /// Antigravity's background tasks, listed below its input box, count while one is "running".
     pub fn screen_shows_working(&self) -> bool {
         use alacritty_terminal::index::{Column, Line};
         let t = self.term.lock();
         let g = t.grid();
         let mut seen = 0;
         let mut status_row = self.profile.kind == Kind::Codex;
+        let mut task_rows = self.profile.kind == Kind::Antigravity;
         let mut text = String::new();
         for line in (0..g.screen_lines()).rev() {
             let row = &g[Line(line as i32)];
@@ -591,6 +593,13 @@ impl Session {
             }
             if is_timed_status(&lower) {
                 return true;
+            }
+            if task_rows {
+                if is_running_task(&lower) {
+                    return true;
+                }
+                // The input box: everything above it is the conversation.
+                task_rows = !lower.starts_with('>');
             }
             // The status line sits below the conversation, so only the lowest bullet can be it.
             if status_row && is_bullet_row(&lower) {
@@ -712,6 +721,17 @@ fn is_timed_status(lower: &str) -> bool {
     time.starts_with(|c: char| c.is_ascii_digit()) && time.ends_with('s') && time.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | 'h' | 'm' | 's'))
 }
 
+/// A running background task in Antigravity's task list, e.g.
+/// "● [22:19:13] python sweep.py running". Takes lowercase text.
+fn is_running_task(lower: &str) -> bool {
+    let Some((mark, rest)) = lower.split_once('[') else { return false };
+    let Some((time, task)) = rest.split_once(']') else { return false };
+    !mark.contains(char::is_alphanumeric)
+        && time.len() == 8
+        && time.chars().enumerate().all(|(i, c)| if i == 2 || i == 5 { c == ':' } else { c.is_ascii_digit() })
+        && task.trim_end().ends_with(" running")
+}
+
 /// A Codex row with a bullet in the first column (a message, a tool call or the status line),
 /// except the headings of queued messages, which are listed below the status line. Takes lowercase text.
 fn is_bullet_row(lower: &str) -> bool {
@@ -729,6 +749,16 @@ fn is_clipped(row: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn antigravity_running_task() {
+        use super::is_running_task;
+        assert!(is_running_task("  ● [22:19:13] python antigravity/step3_risk_controls.py running    "));
+        assert!(!is_running_task("  ● [22:19:13] python antigravity/step3_risk_controls.py done"));
+        assert!(!is_running_task("  the log says [22:19:13] server running"));
+        assert!(!is_running_task("● running (python step3.py) (ctrl+o to expand)"));
+        assert!(!is_running_task("? for shortcuts      auto · gemini neon · high · 1 task(s) · /tasks"));
+    }
+
     #[test]
     fn codex_clipped_status_line() {
         use super::{is_bullet_row, is_clipped};
