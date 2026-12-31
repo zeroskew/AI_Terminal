@@ -23,6 +23,40 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 # Self-update: unpacks the release zip (already in the tree via image/png).
 miniz_oxide = "0.8"
 
+# The Fedora package: scripts\Build Linux RPM.ps1, which sets version and release from the build's version.
+[package.metadata.generate-rpm]
+summary = "Terminal for AI CLI sessions (Claude Code, Codex and shells)"
+url = "https://github.com/zeroskew/AI_Terminal"
+license = "LicenseRef-Not-Specified"
+assets = [
+    { source = "target/release/ai_terminal", dest = "/usr/bin/ai_terminal", mode = "755" },
+    { source = "assets/ai_terminal.desktop", dest = "/usr/share/applications/ai_terminal.desktop", mode = "644" },
+    { source = "assets/icon_256.png", dest = "/usr/share/icons/hicolor/256x256/apps/ai_terminal.png", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/ai_terminal/README.md", mode = "644", doc = true },
+]
+
+# By hand: most libraries are opened while running, so tools don't see them in the program.
+[package.metadata.generate-rpm.requires]
+"libc.so.6(GLIBC_2.35)(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libX11-xcb.so.1()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+curl = "*"
+hicolor-icon-theme = "*"
+xdg-utils = "*"
+
+# Notifications and color emoji.
+[package.metadata.generate-rpm.recommends]
+libnotify = "*"
+"libpangocairo-1.0.so.0()(64bit)" = "*"
+google-noto-color-emoji-fonts = "*"
+
 [profile.dev]
 opt-level = 1
 

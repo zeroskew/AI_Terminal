@@ -12,7 +12,9 @@ build.cmd build                  dev build (VS 2022 env via vcvars64; plain carg
 build.cmd test                   25 unit tests (+1 ignored live cost check)
 dist.cmd                         release build, copied to dist\ (fails if dist\ai_terminal.exe is running)
 build_linux.cmd [folder]         the Linux version, built on Windows (cargo-zigbuild) -> dist\ai_terminal + ai_terminal-linux-x86_64.zip (with a folder: only the zip, there)
-build.sh                         the same on Linux: release / install / package <tag> / test
+scripts\Build Linux RPM.ps1      build_linux.cmd + a Fedora package (cargo-generate-rpm; metadata in Cargo.toml) -> dist\ai_terminal-<version>.x86_64.rpm
+scripts\Build and Deploy to Fedora VM.ps1   that package, installed (asks for the sudo password) and restarted in the VMware VM
+build.sh                         on Linux: release / install / package <tag> / test
 build.cmd run --example mkicon   regenerate the icon (tools\mkicon.rs → assets\)
 ```
 

@@ -137,6 +137,9 @@ Install Rust from [rustup.rs](https://rustup.rs), then in a clone of this reposi
 bash build.sh install           (builds, installs into ~/.local and adds a menu entry)
 ```
 
+On Fedora an RPM works too: `sudo dnf install ./ai_terminal-*.x86_64.rpm`. `scripts\Build Linux RPM.ps1` builds it
+on Windows into `dist\`. Such a copy doesn't update itself; install a newer package instead.
+
 It runs on Wayland and X11. What differs from Windows:
 
 - Shells are your own (`$SHELL`) plus bash, zsh, fish, nu and pwsh when installed. Agent CLIs are looked for
@@ -166,6 +169,10 @@ dist.cmd                       (same as build.cmd build --release)
 build_linux.cmd [folder]       (the Linux version, built on Windows: ai_terminal and
                                ai_terminal-linux-x86_64.zip in dist\, or only the zip in that
                                folder; needs Python 3, fetches Zig on the first run)
+scripts\Build Linux RPM.ps1    (the same plus a Fedora package, dist\ai_terminal-<version>.x86_64.rpm)
+scripts\Build and Deploy to Fedora VM.ps1
+                               (the package, installed and started in a VMware machine, set at the
+                               top of the script)
 build_publish_exe.cmd [-y]     (release builds for Windows and Linux, zipped and published as a
                                GitHub Release tagged v<build version>; -y skips the prompt)
 build.cmd run --example mkicon (regenerates the icon: tools\mkicon.rs → assets\)
